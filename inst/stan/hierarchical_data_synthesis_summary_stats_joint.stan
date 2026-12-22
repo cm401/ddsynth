@@ -189,41 +189,70 @@ functions {
   // since joint_3_order_stat_logpdf's ordering constraint (x1<x2<x3) puts a
   // hard zero inside the integration box. Known limitation of this secondary
   // sensitivity model; see REVISION_TODO.md.
+  // Composite Gauss-Legendre over the 3D rounding box, np_j panels x 7 nodes
+  // per dimension.
+  //
+  // Was a single 5-node panel per dimension (125 tensor nodes), which is far
+  // too coarse at large n: the order-statistic density has SD ~ 1/sqrt(n),
+  // so for n in the thousands the integrand is a narrow spike inside a box
+  // of full width `resolution`. Measured on COVID-19 d11 (n=2907, lognormal,
+  // median term): the old rule returned a log-probability of +1.20 where the
+  // truth is 0.00, i.e. a "probability" of 3.3; the max term was off by 2.07.
+  // It is accurate at n<=50 (~7e-5), which is why the original n=15
+  // validation passed. This is the same peaked-integrand failure that
+  // POINT1_LIKELIHOOD_MATHS.md Part B.3 fixed for the factorised model; the
+  // panel counts come from the same rho rule (Part F), capped so the tensor
+  // product stays within a node budget - see .joint_panel_counts() in
+  // R/utils.R.
   real joint_3_order_stat_rounded_loglik(
       real v1, real v2, real v3,
       int i1, int i2, int i3,
-      int n, int dist_type, real loc, real phi, real kappa, real resolution
+      int n, int dist_type, real loc, real phi, real kappa, real resolution,
+      int np1, int np2, int np3
   ) {
-    array[5] real t = {-0.9061798459386640, -0.5384693101056831, 0.0,
-                         0.5384693101056831,  0.9061798459386640};
-    array[5] real w = { 0.2369268850561891,  0.4786286704993665,
-                         0.5688888888888889,
-                         0.4786286704993665,  0.2369268850561891};
+    array[7] real t = {-0.9491079123427585, -0.7415311855993945,
+                       -0.4058451513773832,  0.0,
+                        0.4058451513773832,  0.7415311855993945,
+                        0.9491079123427585};
+    array[7] real w = { 0.1294849661688697,  0.2797053914892766,
+                        0.3818300505051189,  0.4179591836734694,
+                        0.3818300505051189,  0.2797053914892766,
+                        0.1294849661688697};
 
     real half_res = resolution / 2;
     real v1_lo = fmax(v1 - half_res, 0); real v1_hi = v1 + half_res;
     real v2_lo = fmax(v2 - half_res, 0); real v2_hi = v2 + half_res;
     real v3_lo = fmax(v3 - half_res, 0); real v3_hi = v3 + half_res;
-    real mid1 = 0.5 * (v1_hi + v1_lo); real half1 = 0.5 * (v1_hi - v1_lo);
-    real mid2 = 0.5 * (v2_hi + v2_lo); real half2 = 0.5 * (v2_hi - v2_lo);
-    real mid3 = 0.5 * (v3_hi + v3_lo); real half3 = 0.5 * (v3_hi - v3_lo);
 
-    array[125] real log_terms;
+    real pw1 = (v1_hi - v1_lo) / np1;  real h1 = 0.5 * pw1;
+    real pw2 = (v2_hi - v2_lo) / np2;  real h2 = 0.5 * pw2;
+    real pw3 = (v3_hi - v3_lo) / np3;  real h3 = 0.5 * pw3;
+
+    array[np1 * np2 * np3 * 343] real log_terms;
     int idx = 1;
-    for (a in 1:5) {
-      real x1 = mid1 + half1 * t[a];
-      for (b in 1:5) {
-        real x2 = mid2 + half2 * t[b];
-        for (c in 1:5) {
-          real x3 = mid3 + half3 * t[c];
-          log_terms[idx] = log(w[a]) + log(w[b]) + log(w[c])
-                           + joint_3_order_stat_logpdf(x1, x2, x3, i1, i2, i3, n,
-                                                        dist_type, loc, phi, kappa);
-          idx += 1;
+    for (q1 in 1:np1) {
+      real m1 = v1_lo + (q1 - 0.5) * pw1;
+      for (a in 1:7) {
+        real x1 = m1 + h1 * t[a];
+        for (q2 in 1:np2) {
+          real m2 = v2_lo + (q2 - 0.5) * pw2;
+          for (b in 1:7) {
+            real x2 = m2 + h2 * t[b];
+            for (q3 in 1:np3) {
+              real m3 = v3_lo + (q3 - 0.5) * pw3;
+              for (c in 1:7) {
+                real x3 = m3 + h3 * t[c];
+                log_terms[idx] = log(w[a]) + log(w[b]) + log(w[c])
+                                 + joint_3_order_stat_logpdf(x1, x2, x3, i1, i2, i3, n,
+                                                              dist_type, loc, phi, kappa);
+                idx += 1;
+              }
+            }
+          }
         }
       }
     }
-    return log_sum_exp(log_terms) + log(half1) + log(half2) + log(half3);
+    return log_sum_exp(log_terms) + log(h1) + log(h2) + log(h3);
   }
 
   // Log-likelihood contribution for a raw frequency-table count that has
@@ -241,12 +270,32 @@ functions {
   // a CDF *difference*, never the point density, so dist_log_cdf_fun's own
   // x<=0 special case (identical for any x<=0, negative or not) already
   // gives the correct result directly.
+  // log P(lo < X <= hi), computed from whichever tail is better conditioned.
+  //
+  // Stan's *_lcdf evaluate F on the linear scale and then take the log, so in
+  // the upper tail both bounds round to exactly log(1) = 0 once 1 - F falls
+  // below ~1e-16 and log_diff_exp(0, 0) returns -Inf. Silent precision loss
+  // sets in earlier still. Above the median the complement S = 1 - F carries
+  // the same information with no cancellation, so switch to it there. Same
+  // failure class as the beta_lcdf underflow in POINT1_LIKELIHOOD_MATHS.md
+  // Part B.3.
+  real interval_log_prob_fun(real lo, real hi, int dist_type, real loc, real phi, real kappa) {
+    real log_F_hi = dist_log_cdf_fun(hi, dist_type, loc, phi, kappa);
+    if (log_F_hi > -0.6931471805599453) {  // F(hi) > 0.5: use the complement
+      return log_diff_exp(
+        dist_log_ccdf_fun(lo, dist_type, loc, phi, kappa),
+        dist_log_ccdf_fun(hi, dist_type, loc, phi, kappa)
+      );
+    }
+    return log_diff_exp(
+      log_F_hi,
+      dist_log_cdf_fun(lo, dist_type, loc, phi, kappa)
+    );
+  }
+
   real rounded_freq_loglik_fun(real v, int dist_type, real loc, real phi, real kappa, real resolution) {
     real half_res = resolution / 2;
-    return log_diff_exp(
-      dist_log_cdf_fun(v + half_res, dist_type, loc, phi, kappa),
-      dist_log_cdf_fun(v - half_res, dist_type, loc, phi, kappa)
-    );
+    return interval_log_prob_fun(v - half_res, v + half_res, dist_type, loc, phi, kappa);
   }
 
   // Log-density of a bivariate normal with mean (mx, my), variances (vx, vy)
@@ -385,10 +434,8 @@ functions {
       array[7] real log_terms;
       for (k in 1:7) {
         real e_k = ex_l + half_res * t[k];
-        log_terms[k] = log(w[k]) + log_diff_exp(
-          dist_log_cdf_fun(ev_r - e_k, dist_type, loc, phi, kappa),
-          dist_log_cdf_fun(ev_l - e_k, dist_type, loc, phi, kappa)
-        );
+        log_terms[k] = log(w[k]) + interval_log_prob_fun(
+          ev_l - e_k, ev_r - e_k, dist_type, loc, phi, kappa);
       }
       return log_sum_exp(log_terms);
     }
@@ -414,10 +461,8 @@ functions {
     array[7] real log_terms;
     for (k in 1:7) {
       real e_k = mid + half * t[k];
-      log_terms[k] = log(w[k]) + log_diff_exp(
-        dist_log_cdf_fun(ev_r - e_k, dist_type, loc, phi, kappa),
-        dist_log_cdf_fun(ev_l - e_k, dist_type, loc, phi, kappa)
-      );
+      log_terms[k] = log(w[k]) + interval_log_prob_fun(
+        ev_l - e_k, ev_r - e_k, dist_type, loc, phi, kappa);
     }
     return log_sum_exp(log_terms);
   }
@@ -440,6 +485,15 @@ data {
   // event is point-observed (Cases 1-3), all treated as rounded values.
   // Ignored for summary_type 3 (populate with 1, unused).
   array[n_datasets] real<lower=0> resolution;
+
+  // Composite-quadrature panel counts for the joint order-statistic rule,
+  // indexed by STATISTIC (1 = median, 2 = min/q25, 3 = max/q75), matching the
+  // factorised model's n_panels_stat* convention. Derived from the same rho
+  // rule but capped so the 3D tensor stays within a node budget; see
+  // .joint_panel_counts() in R/utils.R.
+  array[n_datasets] int<lower=1> n_panels_joint1;
+  array[n_datasets] int<lower=1> n_panels_joint2;
+  array[n_datasets] int<lower=1> n_panels_joint3;
 
   int<lower=0> n_freq_total;
   array[n_freq_total] real<lower=0> freq_value;
@@ -597,7 +651,8 @@ model {
       target += joint_3_order_stat_rounded_loglik(
           obs_stat2[d], obs_stat1[d], obs_stat3[d],  // x1=min, x2=median, x3=max
           1, k_median, n,                             // i1=1, i2=k_median, i3=n
-          n, dist_type, loc, phi, kappa, resolution[d]);
+          n, dist_type, loc, phi, kappa, resolution[d],
+          n_panels_joint2[d], n_panels_joint1[d], n_panels_joint3[d]);
     }
 
     else if (summary_type[d] == 2) {  // median + IQR: joint density of (q25, median, q75), rounded
@@ -610,7 +665,8 @@ model {
       target += joint_3_order_stat_rounded_loglik(
           obs_stat2[d], obs_stat1[d], obs_stat3[d],  // x1=q25, x2=median, x3=q75
           k_q25, k_median, k_q75,
-          n, dist_type, loc, phi, kappa, resolution[d]);
+          n, dist_type, loc, phi, kappa, resolution[d],
+          n_panels_joint2[d], n_panels_joint1[d], n_panels_joint3[d]);
     }
 
     else if (summary_type[d] == 3) {  // mean + sd (identical to factorised model, see there for derivation)
@@ -712,9 +768,8 @@ model {
         if (freq_lower[i] == freq_upper[i]) {
           target += freq_count[i] * rounded_freq_loglik_fun(freq_lower[i], dist_type, loc, phi, kappa, resolution[d]);
         } else {
-          real log_cdf_u = dist_log_cdf_fun(freq_upper[i], dist_type, loc, phi, kappa);
-          real log_cdf_l = dist_log_cdf_fun(freq_lower[i], dist_type, loc, phi, kappa);
-          target += freq_count[i] * log_diff_exp(log_cdf_u, log_cdf_l);
+          target += freq_count[i] * interval_log_prob_fun(
+            freq_lower[i], freq_upper[i], dist_type, loc, phi, kappa);
         }
       }
     }
@@ -770,8 +825,14 @@ generated quantities {
 
   // TODO(point 4, task 17): phi is currently evaluated at the population
   // mean phi0 only; these predictive quantities do not yet marginalize over
-  // between-study dispersion heterogeneity (omega). See the matching TODO
-  // in hierarchical_data_synthesis_summary_stats.stan.
+  // between-study dispersion heterogeneity (omega). A per-draw
+  // lognormal_rng(log_phi0, omega) sampling attempt was tried and reverted
+  // - see the full explanation in the matching comment in
+  // hierarchical_data_synthesis_summary_stats.stan (task 17/68): phi enters
+  // multiplicatively inside exp(), so mean() aggregation over L Monte Carlo
+  // draws is not numerically stable (confirmed catastrophic outliers on
+  // real fits). Table 1 sources predictive median/p95 from R's
+  // compute_predictive_cdf() instead.
   {
     real phi = phi0;
     if (n_datasets < 5) {
@@ -954,7 +1015,8 @@ generated quantities {
         log_lik[idx] = joint_3_order_stat_rounded_loglik(
             obs_stat2[d], obs_stat1[d], obs_stat3[d],
             1, k_median, n,
-            n, dist_type, loc, phi, kappa, resolution[d]);
+            n, dist_type, loc, phi, kappa, resolution[d],
+          n_panels_joint2[d], n_panels_joint1[d], n_panels_joint3[d]);
         log_lik[idx + 1] = 0;
         log_lik[idx + 2] = 0;
 
@@ -968,7 +1030,8 @@ generated quantities {
         log_lik[idx] = joint_3_order_stat_rounded_loglik(
             obs_stat2[d], obs_stat1[d], obs_stat3[d],
             k_q25, k_median, k_q75,
-            n, dist_type, loc, phi, kappa, resolution[d]);
+            n, dist_type, loc, phi, kappa, resolution[d],
+          n_panels_joint2[d], n_panels_joint1[d], n_panels_joint3[d]);
         log_lik[idx + 1] = 0;
         log_lik[idx + 2] = 0;
 
@@ -1062,9 +1125,8 @@ generated quantities {
           if (freq_lower[i] == freq_upper[i]) {
             ll_type5 += freq_count[i] * rounded_freq_loglik_fun(freq_lower[i], dist_type, loc, phi, kappa, resolution[d]);
           } else {
-            real log_cdf_u = dist_log_cdf_fun(freq_upper[i], dist_type, loc, phi, kappa);
-            real log_cdf_l = dist_log_cdf_fun(freq_lower[i], dist_type, loc, phi, kappa);
-            ll_type5 += freq_count[i] * log_diff_exp(log_cdf_u, log_cdf_l);
+            ll_type5 += freq_count[i] * interval_log_prob_fun(
+              freq_lower[i], freq_upper[i], dist_type, loc, phi, kappa);
           }
         }
         log_lik[idx]     = ll_type5;

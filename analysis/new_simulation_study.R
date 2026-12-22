@@ -34,14 +34,20 @@ if (!nzchar(MAIN_FOLDER)) {
   )
 }
 
-RESULTS_DIR <- file.path(MAIN_FOLDER, "results", "new_scenarios")
-N_SIM       <- 100    # replications per scenario
-SEED        <- 123    # global RNG seed (per-sim seeds derived from this)
-
-# STAN_MODEL: "factorised" (default) or "joint".
+# STAN_MODEL: "factorised" (default) or "joint". Declared before RESULTS_DIR
+# because the results path depends on it: the two models are not
+# interchangeable (the likelihood differs for summary types 1/2), so their
+# per-scenario caches must live in separate directories. Without this,
+# switching STAN_MODEL with the default FORCE_RERUN=FALSE resume behaviour
+# would silently skip scenarios already cached under the other model, or
+# resume mid-scenario using a different likelihood than the cached replicates.
 STAN_MODEL  <- "factorised"
 if (!STAN_MODEL %in% c("factorised", "joint"))
   stop('STAN_MODEL must be "factorised" or "joint", got: "', STAN_MODEL, '"')
+
+RESULTS_DIR <- file.path(MAIN_FOLDER, "results", "new_scenarios", STAN_MODEL)
+N_SIM       <- 100    # replications per scenario
+SEED        <- 123    # global RNG seed (per-sim seeds derived from this)
 
 # FORCE_RERUN: FALSE = resume; TRUE = rerun all; character vector = rerun named.
 FORCE_RERUN <- FALSE
@@ -601,8 +607,8 @@ run_one_sim <- function(sc, sim_idx, stan_model, seed) {
       bias_mu0          = compute_median_bias(fit, "mu0", tp$mu0),
       coverage_tau      = check_coverage(fit, "tau", tp$tau),
       bias_tau          = compute_median_bias(fit, "tau", tp$tau),
-      coverage_phi      = check_coverage(fit, "phi", tp$phi),
-      bias_phi          = compute_median_bias(fit, "phi", tp$phi),
+      coverage_phi      = check_coverage(fit, ddsynth:::.population_phi_name(fit), tp$phi),
+      bias_phi          = compute_median_bias(fit, ddsynth:::.population_phi_name(fit), tp$phi),
       coverage_kappa    = if (has_kappa) check_coverage(fit, "kappa", tp$kappa)
                          else NA_real_,
       bias_kappa        = bk,
@@ -745,7 +751,9 @@ cat(sprintf("\nAll scenarios finished in %.1f min\n", elapsed / 60))
 cat("\nCollecting results...\n")
 results_all <- collect_results(RESULTS_DIR)
 
-out_combined <- file.path(MAIN_FOLDER, "results", "new_simulation_results_all.rds")
+combined_name <- if (STAN_MODEL == "factorised") "new_simulation_results_all.rds" else
+                   sprintf("new_simulation_results_all_%s.rds", STAN_MODEL)
+out_combined <- file.path(MAIN_FOLDER, "results", combined_name)
 saveRDS(results_all, out_combined)
 write.csv(results_all, sub("\\.rds$", ".csv", out_combined), row.names = FALSE)
 cat(sprintf("Saved %d rows to %s\n", nrow(results_all), out_combined))

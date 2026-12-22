@@ -110,6 +110,21 @@
   sprintf("%.*f (%.*f, %.*f)", digits, q[2L], digits, q[1L], digits, q[3L])
 }
 
+# Predictive median/p95, per posterior draw: for each draw's mixture CDF
+# (already marginalized over location and, where applicable, dispersion
+# heterogeneity - see compute_predictive_cdf()), find the x at which it
+# crosses `p` via linear interpolation. Piping the resulting per-draw vector
+# through .fmt_est() (like mu0/phi/kappa) gives a point estimate + CI that
+# properly reflects posterior uncertainty, computed the same way (quantile
+# of the averaged CDF) as the CDF plots - see task 17/68 in REVISION_TODO.md
+# for why this replaced reading the Stan pred_median/pred_q95 fields
+# directly (those use a different, numerically unstable aggregation once
+# dispersion heterogeneity is marginalized: mean of per-draw analytic
+# quantiles, not quantile of the averaged CDF).
+.pred_quantile_draws <- function(cdf_res, p) {
+  apply(cdf_res$cdf_mat, 1, function(cdf_row) stats::approx(cdf_row, cdf_res$summary$x, xout = p)$y)
+}
+
 # Extract the eight table cells from a single stanfit object.
 # n_datasets: the number of datasets used in this fit (from result$stan_data$n_datasets).
 # When n_datasets < 5, tau is prior-dominated and is shown as "$-$" rather
@@ -123,11 +138,47 @@
               else
                 .fmt_est(sims$tau, probs, digits = 2L)
 
+  # Dynamic x_max (mirrors .build_pathogen_panel() in R/ploting_utils.R):
+  # a coarse pre-pass finds roughly where the 99th percentile falls, so the
+  # real pass's grid comfortably covers p95 without clipping long-tailed
+  # families (e.g. Typhoid/burr's p95 ~29.5 with a fixed [0,30] grid would
+  # be right at the edge and occasionally clip in the CI tails).
+  cdf_dname  <- .DIST_CDF_NAME[[dist_name]]
+  median_cell <- "---"
+  q95_cell    <- "---"
+  cdf_coarse <- tryCatch(
+    compute_predictive_cdf(fit, cdf_dname, x_seq = seq(0, 150, length.out = 100L), n_draws = 50L),
+    error = function(e) NULL
+  )
+  if (!is.null(cdf_coarse)) {
+    x99 <- {
+      idx <- which(cdf_coarse$summary$median >= 0.99)[1L]
+      if (!is.na(idx)) cdf_coarse$summary$x[idx] else 60
+    }
+    x_max <- max(10, ceiling(x99 / 5) * 5 + 5L)
+
+    cdf_res <- tryCatch(
+      compute_predictive_cdf(fit, cdf_dname, x_seq = seq(0, x_max, length.out = 500L)),
+      error = function(e) NULL
+    )
+    if (!is.null(cdf_res)) {
+      median_cell <- .fmt_est(.pred_quantile_draws(cdf_res, 0.5),  probs, digits = 1L)
+      q95_cell    <- .fmt_est(.pred_quantile_draws(cdf_res, 0.95), probs, digits = 1L)
+    }
+  }
+
+  # Models with a per-study dispersion hierarchy (point 4) have phi0/omega/
+  # phi_d instead of a single shared phi - phi0 is the population-mean
+  # analogue reported here. sims$phi silently returns "---" via .fmt_est()'s
+  # is.null() guard on these fits rather than erroring, which is how this
+  # went unnoticed until now.
+  phi_draws <- if (!is.null(sims$phi0)) sims$phi0 else sims$phi
+
   list(
-    median = .fmt_est(sims$pred_median, probs, digits = 1L),
-    q95    = .fmt_est(sims$pred_q95,    probs, digits = 1L),
+    median = median_cell,
+    q95    = q95_cell,
     mu0    = .fmt_est(sims$mu0,         probs, digits = 2L),
-    phi    = .fmt_est(sims$phi,         probs, digits = 2L),
+    phi    = .fmt_est(phi_draws,        probs, digits = 2L),
     kappa  = if (dist_name %in% c("burr", "gengamma") && !is.null(sims$kappa))
                .fmt_est(sims$kappa, probs, digits = 2L)
              else

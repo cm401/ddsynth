@@ -222,12 +222,32 @@ functions {
   // a CDF *difference*, never the point density, so dist_log_cdf_fun's own
   // x<=0 special case (identical for any x<=0, negative or not) already
   // gives the correct result directly.
+  // log P(lo < X <= hi), computed from whichever tail is better conditioned.
+  //
+  // Stan's *_lcdf evaluate F on the linear scale and then take the log, so in
+  // the upper tail both bounds round to exactly log(1) = 0 once 1 - F falls
+  // below ~1e-16 and log_diff_exp(0, 0) returns -Inf. Silent precision loss
+  // sets in earlier still (~0.5 log units wrong by 1 - F ~ 1e-16 * 1e3).
+  // Above the median the complement S = 1 - F carries the same information
+  // with no cancellation, so switch to it there. Same failure class as the
+  // beta_lcdf underflow documented in POINT1_LIKELIHOOD_MATHS.md Part B.3.
+  real interval_log_prob_fun(real lo, real hi, int dist_type, real loc, real phi, real kappa) {
+    real log_F_hi = dist_log_cdf_fun(hi, dist_type, loc, phi, kappa);
+    if (log_F_hi > -0.6931471805599453) {  // F(hi) > 0.5: use the complement
+      return log_diff_exp(
+        dist_log_ccdf_fun(lo, dist_type, loc, phi, kappa),
+        dist_log_ccdf_fun(hi, dist_type, loc, phi, kappa)
+      );
+    }
+    return log_diff_exp(
+      log_F_hi,
+      dist_log_cdf_fun(lo, dist_type, loc, phi, kappa)
+    );
+  }
+
   real rounded_freq_loglik_fun(real v, int dist_type, real loc, real phi, real kappa, real resolution) {
     real half_res = resolution / 2;
-    return log_diff_exp(
-      dist_log_cdf_fun(v + half_res, dist_type, loc, phi, kappa),
-      dist_log_cdf_fun(v - half_res, dist_type, loc, phi, kappa)
-    );
+    return interval_log_prob_fun(v - half_res, v + half_res, dist_type, loc, phi, kappa);
   }
 
   // Log-density of a bivariate normal with mean (mx, my), variances (vx, vy)
@@ -379,10 +399,8 @@ functions {
       array[7] real log_terms;
       for (k in 1:7) {
         real e_k = ex_l + half_res * t[k];
-        log_terms[k] = log(w[k]) + log_diff_exp(
-          dist_log_cdf_fun(ev_r - e_k, dist_type, loc, phi, kappa),
-          dist_log_cdf_fun(ev_l - e_k, dist_type, loc, phi, kappa)
-        );
+        log_terms[k] = log(w[k]) + interval_log_prob_fun(
+          ev_l - e_k, ev_r - e_k, dist_type, loc, phi, kappa);
       }
       return log_sum_exp(log_terms);
     }
@@ -408,10 +426,8 @@ functions {
     array[7] real log_terms;
     for (k in 1:7) {
       real e_k = mid + half * t[k];
-      log_terms[k] = log(w[k]) + log_diff_exp(
-        dist_log_cdf_fun(ev_r - e_k, dist_type, loc, phi, kappa),
-        dist_log_cdf_fun(ev_l - e_k, dist_type, loc, phi, kappa)
-      );
+      log_terms[k] = log(w[k]) + interval_log_prob_fun(
+        ev_l - e_k, ev_r - e_k, dist_type, loc, phi, kappa);
     }
     return log_sum_exp(log_terms);
   }
@@ -753,9 +769,9 @@ model {
     }
 
     else if (summary_type[d] == 5) {  // interval-censored frequency table
-      // Likelihood: count * log[ F(upper) - F(lower) ] for each interval.
-      // Uses log_diff_exp(log_F_upper, log_F_lower) for numerical stability:
-      // avoids catastrophic cancellation when the two CDF values are close.
+      // Likelihood: count * log[ F(upper) - F(lower) ] for each interval,
+      // via interval_log_prob_fun(), which differences whichever tail is
+      // better conditioned (see its definition) rather than always the CDF.
       // When lower == upper (point observation, no reported range), it is
       // rounded like summary_type 4 rather than falling back to a point
       // log-pdf.
@@ -765,9 +781,8 @@ model {
         if (freq_lower[i] == freq_upper[i]) {
           target += freq_count[i] * rounded_freq_loglik_fun(freq_lower[i], dist_type, loc, phi, kappa, resolution[d]);
         } else {
-          real log_cdf_u = dist_log_cdf_fun(freq_upper[i], dist_type, loc, phi, kappa);
-          real log_cdf_l = dist_log_cdf_fun(freq_lower[i], dist_type, loc, phi, kappa);
-          target += freq_count[i] * log_diff_exp(log_cdf_u, log_cdf_l);
+          target += freq_count[i] * interval_log_prob_fun(
+            freq_lower[i], freq_upper[i], dist_type, loc, phi, kappa);
         }
       }
     }
@@ -839,13 +854,22 @@ generated quantities {
   //   to include between-study heterogeneity. L=2000 for MC stability.
   //
   // TODO(point 4, task 17): phi is currently evaluated at the population
-  // mean phi0 only, i.e. these predictive quantities do NOT yet marginalize
+  // mean phi0 only, i.e. these predictive quantities do NOT marginalize
   // over between-study dispersion heterogeneity (omega), unlike location
-  // (which already does via loc_sample below). This is a placeholder to
-  // keep the model compiling after the phi -> phi_d reparameterization;
-  // fixing it properly (sampling phi alongside loc per Monte Carlo draw,
-  // mirroring locs <- rnorm(...)) is tracked as its own task since it
-  // changes Table 1's reported P95/median, not just machinery.
+  // (which already does via loc_sample below). A first attempt at sampling
+  // phi ~ LogNormal(log_phi0, omega) per Monte Carlo draw (mirroring
+  // loc_sample) was tried and reverted: phi enters q95/etc. multiplicatively
+  // inside an exp(), so a single rare large phi draw among the L Monte Carlo
+  // draws can dominate the mean() aggregation used throughout this block,
+  // producing catastrophic outliers (confirmed on real fits: pred_q95 up to
+  // Inf for Measles/burr, 3e26 for Cholera/burr). location doesn't have
+  // this problem since it enters additively, not multiplicatively. Table 1
+  // now sources predictive median/p95 from R's compute_predictive_cdf()
+  // instead (CDF-averaging is bounded in [0,1], immune to this instability,
+  // and is the statistically correct quantile-of-the-mixture definition
+  // anyway, not just a workaround) - see task 68 in REVISION_TODO.md for
+  // the option of rewriting this block the same way instead of deferring
+  // to R indefinitely.
   {
     real phi = phi0;
     if (n_datasets < 5) {
@@ -1141,9 +1165,8 @@ generated quantities {
           if (freq_lower[i] == freq_upper[i]) {
             ll_type5 += freq_count[i] * rounded_freq_loglik_fun(freq_lower[i], dist_type, loc, phi, kappa, resolution[d]);
           } else {
-            real log_cdf_u = dist_log_cdf_fun(freq_upper[i], dist_type, loc, phi, kappa);
-            real log_cdf_l = dist_log_cdf_fun(freq_lower[i], dist_type, loc, phi, kappa);
-            ll_type5 += freq_count[i] * log_diff_exp(log_cdf_u, log_cdf_l);
+            ll_type5 += freq_count[i] * interval_log_prob_fun(
+              freq_lower[i], freq_upper[i], dist_type, loc, phi, kappa);
           }
         }
         log_lik[idx]     = ll_type5;

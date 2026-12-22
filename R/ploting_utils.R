@@ -1210,82 +1210,208 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
     dist_results <- all_results[[pathogen]][[analysis]]
     if (is.null(dist_results)) next
 
-    # Only fits usable at all: not NULL/skipped-sentinel, has a fit and the
-    # dataset list used to build it (needed below to identify which
-    # observations are common across families).
-    usable <- Filter(function(nm) {
-      r <- dist_results[[nm]]
-      !is.null(r) && !isTRUE(r$skipped) && !is.null(r$fit) && !is.null(r$datasets)
-    }, names(dist_results))
-    if (length(usable) == 0L) next
+    loo_list <- .pathogen_family_loo_list(dist_results)
+    if (length(loo_list) == 0L) next
 
-    # Since "filtered" is now family-specific (see POINT4_LIKELIHOOD_MATHS.md
-    # Part E.10), each family may have excluded a different subset of
-    # datasets. elpd_loo is a SUM over observations, so comparing it across
-    # families with different observation counts/membership would bias
-    # weights toward whichever family happened to filter out more data,
-    # regardless of genuine relative fit quality. Restricting every family's
-    # LOO computation to the datasets common to all of them makes the
-    # comparison apples-to-apples; each family's own final reported fit
-    # (e.g. in Table 1) is unaffected - only this cross-family weighting
-    # step is restricted.
-    common_datasets <- Reduce(intersect, lapply(usable, function(nm) names(dist_results[[nm]]$datasets)))
-    if (length(common_datasets) == 0L) {
-      message("  [WARN] ", pathogen, ": no datasets common to every family's '",
-              analysis, "' fit - skipping model comparison.")
-      next
-    }
-
-    elpds <- c()
-
-    for (dist_name in usable) {
-      r <- dist_results[[dist_name]]
-
-      elpd <- tryCatch({
-        # Extract log_lik matrix (draws × log_lik slots)
-        ll_mat <- rstan::extract(r$fit, "log_lik")$log_lik
-
-        # log_lik has 3 columns per dataset (vector[n_datasets*3] in Stan,
-        # filled dataset-by-dataset with idx += 3 each time), in the same
-        # order as r$datasets. Map the common dataset names to THIS fit's
-        # own column indices - a given dataset can sit at a different index
-        # in different families' filtered lists.
-        own_idx   <- match(common_datasets, names(r$datasets))
-        if (anyNA(own_idx)) stop("a common dataset is missing from this fit's own datasets")
-        keep_cols <- as.vector(vapply(own_idx, function(d) (3L * (d - 1L)) + 1:3, integer(3)))
-        ll_mat    <- ll_mat[, keep_cols, drop = FALSE]
-
-        # The Stan model stores zero-filled placeholder columns for unused
-        # summary-statistic slots (e.g. slot 3 for mean+SD datasets, slots
-        # 2 and 3 for frequency-table datasets).  Remove them before LOO so
-        # they are not treated as observations with log-likelihood = 0.
-        valid_cols <- which(colMeans(abs(ll_mat)) > 1e-10)
-        if (length(valid_cols) == 0L) stop("no non-zero log_lik columns")
-
-        lo <- loo::loo(ll_mat[, valid_cols, drop = FALSE])
-        lo$estimates["elpd_loo", "Estimate"]
-      }, error = function(e) {
-        message("  [WARN] loo() failed for ",
-                pathogen, "/", dist_name, ": ", conditionMessage(e))
-        NA_real_
-      })
-
-      if (!is.na(elpd)) elpds[dist_name] <- elpd
-    }
-
-    if (length(elpds) == 0L) next
-    if (length(elpds) == 1L) {
-      result[[pathogen]] <- setNames(1.0, names(elpds))
-      next
-    }
-
-    # Softmax of ELPD differences → pseudo-BF model weights
-    elpd_c             <- elpds - max(elpds)
-    w                  <- exp(elpd_c) / sum(exp(elpd_c))
-    result[[pathogen]] <- sort(w, decreasing = TRUE)
+    result[[pathogen]] <- .stacking_weights_safe(loo_list, context = pathogen)
   }
 
   result
+}
+
+# Compute per-family loo::loo() objects for one pathogen's dist_results list
+# (e.g. all_results[[pathogen]][["filtered"]]), restricted to the datasets
+# common across every usable family. Shared by
+# compute_pathogen_model_bayes_factors() and
+# compute_pathogen_model_averaging_table() so both use identical fits.
+#
+# Since "filtered" is family-specific (see POINT4_LIKELIHOOD_MATHS.md Part
+# E.10), each family may have excluded a different subset of datasets.
+# elpd_loo is a SUM over observations, so comparing it across families with
+# different observation counts/membership would bias weights toward
+# whichever family happened to filter out more data, regardless of genuine
+# relative fit quality. Restricting every family's LOO computation to the
+# datasets common to all of them makes the comparison apples-to-apples; each
+# family's own final reported fit (e.g. in Table 1) is unaffected - only
+# this cross-family weighting/comparison step is restricted.
+#
+# @return A named list of `loo` objects (only families where loo()
+#   succeeded), with `attr(., "common_datasets")` set. Empty list if no
+#   family is usable or no datasets are common to all of them.
+.pathogen_family_loo_list <- function(dist_results) {
+  usable <- Filter(function(nm) {
+    r <- dist_results[[nm]]
+    !is.null(r) && !isTRUE(r$skipped) && !is.null(r$fit) && !is.null(r$datasets)
+  }, names(dist_results))
+  if (length(usable) == 0L) return(list())
+
+  common_datasets <- Reduce(intersect, lapply(usable, function(nm) names(dist_results[[nm]]$datasets)))
+  if (length(common_datasets) == 0L) return(list())
+
+  loo_list <- list()
+  for (dist_name in usable) {
+    r <- dist_results[[dist_name]]
+
+    lo <- tryCatch({
+      # log_lik has 3 columns per dataset (vector[n_datasets*3] in Stan,
+      # filled dataset-by-dataset with idx += 3 each time), in the same
+      # order as r$datasets. Map the common dataset names to THIS fit's own
+      # column indices - a given dataset can sit at a different index in
+      # different families' filtered lists.
+      ll_mat  <- rstan::extract(r$fit, "log_lik")$log_lik
+      own_idx <- match(common_datasets, names(r$datasets))
+      if (anyNA(own_idx)) stop("a common dataset is missing from this fit's own datasets")
+      keep_cols <- as.vector(vapply(own_idx, function(d) (3L * (d - 1L)) + 1:3, integer(3)))
+      ll_mat    <- ll_mat[, keep_cols, drop = FALSE]
+
+      # The Stan model stores zero-filled placeholder columns for unused
+      # summary-statistic slots (e.g. slot 3 for mean+SD datasets, slots 2
+      # and 3 for frequency-table datasets). Remove them before LOO so they
+      # are not treated as observations with log-likelihood = 0.
+      valid_cols <- which(colMeans(abs(ll_mat)) > 1e-10)
+      if (length(valid_cols) == 0L) stop("no non-zero log_lik columns")
+
+      loo::loo(ll_mat[, valid_cols, drop = FALSE])
+    }, error = function(e) {
+      message("  [WARN] loo() failed for ", dist_name, ": ", conditionMessage(e))
+      NULL
+    })
+
+    if (!is.null(lo)) loo_list[[dist_name]] <- lo
+  }
+
+  attr(loo_list, "common_datasets") <- common_datasets
+  loo_list
+}
+
+# Proper Bayesian stacking weights (Yao et al. 2018) from a named list of loo
+# objects - Reviewer 2, point 11: "Stacking or model averaging would be
+# appropriate" as an alternative to the plain ELPD-softmax ("pseudo-BF")
+# weighting this replaced.
+#
+# Deliberately does NOT use loo::loo_model_weights()'s convenience wrapper:
+# it validates that every loo object has identical dim() (which for a
+# psis_loo object is c(n_posterior_draws, n_observations), not just the
+# observation count), so it rejects a perfectly valid comparison whenever
+# two families converged at different fit_with_escalation() tiers (e.g. one
+# at "cheap" with 8000 draws, another needing "production" with 40000) -
+# which happens routinely by design here, not as an edge case. Confirmed via
+# a real run: 5 of 18 pathogens hit exactly this and silently fell back.
+# The actual stacking computation (loo::stacking_weights()) only needs each
+# model's pointwise elpd_loo (already reduced to one N-length vector,
+# independent of how many draws produced it), so building that matrix
+# directly and calling stacking_weights() bypasses the spurious check
+# entirely - not a workaround for a bug, this is exactly what
+# loo_model_weights.default() does internally before its own validation.
+.stacking_weights_safe <- function(loo_list, context = "") {
+  if (length(loo_list) == 1L) return(setNames(1.0, names(loo_list)))
+
+  w <- tryCatch({
+    lpd_point <- do.call(cbind, lapply(loo_list, function(lo) lo$pointwise[, "elpd_loo"]))
+    ww <- as.numeric(loo::stacking_weights(lpd_point))
+    names(ww) <- names(loo_list)
+    ww
+  }, error = function(e) {
+    message("  [WARN] stacking weights failed for ", context, ": ", conditionMessage(e),
+            " - falling back to ELPD softmax.")
+    elpds  <- vapply(loo_list, function(lo) lo$estimates["elpd_loo", "Estimate"], numeric(1))
+    elpd_c <- elpds - max(elpds)
+    ww     <- exp(elpd_c) / sum(exp(elpd_c))
+    names(ww) <- names(loo_list)
+    ww
+  })
+
+  sort(w, decreasing = TRUE)
+}
+
+
+#' Multi-family model comparison table (Reviewer 2, point 11)
+#'
+#' Reviewer 2: *"Pareto k diagnostics are not reported. Stacking or model
+#' averaging would be appropriate, or at minimum a table of the median and
+#' 95th percentile under all five families with weights."*
+#' [compute_pathogen_model_bayes_factors()] already computes stacking
+#' weights but only returns them (discarding the per-family LOO fit
+#' reliability and predictive quantities); this returns the full row-per-
+#' pathogen-per-family table the point asks for, reusing the identical LOO
+#' fits (same common-dataset restriction) so the weights in both outputs
+#' always agree.
+#'
+#' @param all_results Nested list produced by `analysis/main_analysis.R`.
+#' @param analysis Character scalar. Which analysis slot to use (default
+#'   `"filtered"`).
+#' @param probs Numeric vector `c(lo, mid, hi)` for the median/p95 credible
+#'   interval (default `c(0.025, 0.5, 0.975)`, a 95% CI).
+#'
+#' @return A data frame, one row per (pathogen, family): `pathogen`,
+#'   `family`, `n_datasets_common` (the common-dataset count the comparison
+#'   is restricted to - see [compute_pathogen_model_bayes_factors()]),
+#'   `weight` (stacking weight), `elpd_loo`, `max_pareto_k`,
+#'   `n_pareto_k_bad`/`pct_pareto_k_bad` (count/percent of LOO folds flagged
+#'   "bad" or "very bad" by [loo::pareto_k_table()]'s sample-size-adjusted
+#'   threshold), `median`, `p95` (posterior predictive, `"point (lo, hi)"`
+#'   formatted, from [compute_predictive_cdf()] - the same machinery Table 1
+#'   uses, not the Stan `pred_*` fields, for the reasons in
+#'   `REVISION_TODO.md`'s task 17/68 entries).
+#'
+#' @section Cost:
+#' Calls [compute_predictive_cdf()] once per (pathogen, family) row - unlike
+#' [compute_pathogen_model_bayes_factors()] (LOO only, seconds per pathogen),
+#' this takes roughly 15-20s per row. Budget several minutes for a full
+#' 18-pathogen x up to 5-family table; cache the result rather than
+#' recomputing.
+#'
+#' @seealso [compute_pathogen_model_bayes_factors()]
+#' @export
+compute_pathogen_model_averaging_table <- function(all_results, analysis = "filtered",
+                                                    probs = c(0.025, 0.5, 0.975)) {
+  pathogens <- names(all_results)
+  rows <- list()
+
+  for (pathogen in pathogens) {
+    dist_results <- all_results[[pathogen]][[analysis]]
+    if (is.null(dist_results)) next
+
+    loo_list <- .pathogen_family_loo_list(dist_results)
+    if (length(loo_list) == 0L) next
+    common_datasets <- attr(loo_list, "common_datasets")
+
+    w <- .stacking_weights_safe(loo_list, context = pathogen)
+
+    for (dist_name in names(loo_list)) {
+      lo <- loo_list[[dist_name]]
+      r  <- dist_results[[dist_name]]
+
+      k     <- lo$diagnostics$pareto_k
+      k_tbl <- tryCatch(loo::pareto_k_table(lo), error = function(e) NULL)
+      n_bad <- if (!is.null(k_tbl)) sum(k_tbl[-1, "Count"]) else NA_integer_
+      pct_bad <- if (!is.null(k_tbl)) round(100 * n_bad / sum(k_tbl[, "Count"]), 1) else NA_real_
+
+      cells <- tryCatch(
+        .extract_fit_cells(r$fit, dist_name, probs, n_datasets = length(r$datasets)),
+        error = function(e) { message("  [WARN] .extract_fit_cells failed for ",
+                                       pathogen, "/", dist_name, ": ", conditionMessage(e)); NULL }
+      )
+
+      rows[[length(rows) + 1L]] <- data.frame(
+        pathogen           = pathogen,
+        family              = dist_name,
+        n_datasets_common  = length(common_datasets),
+        weight              = round(unname(w[[dist_name]]), 3),
+        elpd_loo            = round(lo$estimates["elpd_loo", "Estimate"], 1),
+        max_pareto_k        = round(max(k), 2),
+        n_pareto_k_bad      = n_bad,
+        pct_pareto_k_bad    = pct_bad,
+        median              = if (!is.null(cells)) cells$median else NA_character_,
+        p95                 = if (!is.null(cells)) cells$q95    else NA_character_,
+        stringsAsFactors    = FALSE
+      )
+    }
+  }
+
+  if (length(rows) == 0L) return(data.frame())
+  out <- do.call(rbind, rows)
+  out[order(out$pathogen, -out$weight), ]
 }
 
 
@@ -1948,7 +2074,7 @@ extract_posterior_draws <- function(fit, stan_data) {
   draws <- rstan::extract(fit)
   list(
     loc       = as.numeric(draws[["mu0"]]),
-    phi       = as.numeric(draws[["phi"]]),
+    phi       = as.numeric(.population_phi_draws(draws)),
     kappa     = as.numeric(draws[["kappa"]]),
     dist_type = stan_data$dist_type
   )

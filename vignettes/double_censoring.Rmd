@@ -18,17 +18,26 @@ knitr::opts_chunk$set(
 
 ## Overview
 
-The package's existing **type 5** data format handles delays where the
-**exposure** time is interval-censored (known only within a window) but the
-**event** time is observed exactly. This is the typical setting for incubation
-period estimation: the date of symptom onset is known but the precise moment of
-infection is not.
+The package's existing **type 5** data format handles delays reported as a
+single censoring interval: the delay itself is known to lie within some
+window $[D_L, D_R]$ (or, when $D_L = D_R$, a rounded point). This covers any
+case where a study reports the delay's bounds directly, or where one endpoint
+is interval-censored and the other is known precisely, or to day-level
+rounding -- for example, an exposure window paired with an exact
+symptom-onset date.
 
-For delays other than the incubation period -- such as the **serial interval**
-(symptom onset to symptom onset), **generation time** (infection to infection),
-or **time from onset to hospitalisation** -- *both* endpoints may be
-interval-censored. This vignette demonstrates the **type 6** data format, which
-handles this general double-censoring case correctly.
+**Type 6** is needed whenever the *exposure* and *event* times each carry
+their own, separately-reported censoring window, so neither endpoint is known
+exactly and the two windows do not collapse to a single delay interval. This
+is common for the **serial interval** (symptom onset to symptom onset),
+**generation time** (infection to infection), and **time from onset to
+hospitalisation** -- but it also arises routinely for the **incubation
+period** itself, whenever the exposure window is wide *and* the event date
+carries meaningful uncertainty of its own, not just day-level rounding.
+Treating type 5's outer bounds as the delay interval in that case understates
+the true uncertainty and biases the estimate (see "The problem with the naive
+approach" below). Whether a given dataset needs type 5 or type 6 depends on
+what that specific study actually reported, not on which delay it measures.
 
 ## The problem with the naive approach
 
@@ -438,7 +447,11 @@ ggplot(interval_df, aes(y = obs, colour = approach)) +
 As a rule of thumb, if the sum of the exposure and event window widths
 exceeds roughly a third of the expected delay, the naive outer-bounds
 approximation will produce a meaningfully biased estimate of $\phi$ and
-should be replaced by type 6.
+should be replaced by type 6. This applies equally to incubation period
+datasets: the table above is organised by what each study reported, not by
+delay type, and an incubation period study with a wide exposure window and an
+imprecisely-reported event date belongs on the type 6 rows just as much as a
+serial interval or generation time dataset would.
 
 ## Session Info
 

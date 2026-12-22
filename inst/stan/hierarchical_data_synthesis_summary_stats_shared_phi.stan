@@ -227,12 +227,32 @@ functions {
   // a CDF *difference*, never the point density, so dist_log_cdf_fun's own
   // x<=0 special case (identical for any x<=0, negative or not) already
   // gives the correct result directly.
+  // log P(lo < X <= hi), computed from whichever tail is better conditioned.
+  //
+  // Stan's *_lcdf evaluate F on the linear scale and then take the log, so in
+  // the upper tail both bounds round to exactly log(1) = 0 once 1 - F falls
+  // below ~1e-16 and log_diff_exp(0, 0) returns -Inf. Silent precision loss
+  // sets in earlier still. Above the median the complement S = 1 - F carries
+  // the same information with no cancellation, so switch to it there. Same
+  // failure class as the beta_lcdf underflow in POINT1_LIKELIHOOD_MATHS.md
+  // Part B.3.
+  real interval_log_prob_fun(real lo, real hi, int dist_type, real loc, real phi, real kappa) {
+    real log_F_hi = dist_log_cdf_fun(hi, dist_type, loc, phi, kappa);
+    if (log_F_hi > -0.6931471805599453) {  // F(hi) > 0.5: use the complement
+      return log_diff_exp(
+        dist_log_ccdf_fun(lo, dist_type, loc, phi, kappa),
+        dist_log_ccdf_fun(hi, dist_type, loc, phi, kappa)
+      );
+    }
+    return log_diff_exp(
+      log_F_hi,
+      dist_log_cdf_fun(lo, dist_type, loc, phi, kappa)
+    );
+  }
+
   real rounded_freq_loglik_fun(real v, int dist_type, real loc, real phi, real kappa, real resolution) {
     real half_res = resolution / 2;
-    return log_diff_exp(
-      dist_log_cdf_fun(v + half_res, dist_type, loc, phi, kappa),
-      dist_log_cdf_fun(v - half_res, dist_type, loc, phi, kappa)
-    );
+    return interval_log_prob_fun(v - half_res, v + half_res, dist_type, loc, phi, kappa);
   }
 
   // Log-density of a bivariate normal with mean (mx, my), variances (vx, vy)
@@ -384,10 +404,8 @@ functions {
       array[7] real log_terms;
       for (k in 1:7) {
         real e_k = ex_l + half_res * t[k];
-        log_terms[k] = log(w[k]) + log_diff_exp(
-          dist_log_cdf_fun(ev_r - e_k, dist_type, loc, phi, kappa),
-          dist_log_cdf_fun(ev_l - e_k, dist_type, loc, phi, kappa)
-        );
+        log_terms[k] = log(w[k]) + interval_log_prob_fun(
+          ev_l - e_k, ev_r - e_k, dist_type, loc, phi, kappa);
       }
       return log_sum_exp(log_terms);
     }
@@ -413,10 +431,8 @@ functions {
     array[7] real log_terms;
     for (k in 1:7) {
       real e_k = mid + half * t[k];
-      log_terms[k] = log(w[k]) + log_diff_exp(
-        dist_log_cdf_fun(ev_r - e_k, dist_type, loc, phi, kappa),
-        dist_log_cdf_fun(ev_l - e_k, dist_type, loc, phi, kappa)
-      );
+      log_terms[k] = log(w[k]) + interval_log_prob_fun(
+        ev_l - e_k, ev_r - e_k, dist_type, loc, phi, kappa);
     }
     return log_sum_exp(log_terms);
   }
@@ -736,9 +752,8 @@ model {
         if (freq_lower[i] == freq_upper[i]) {
           target += freq_count[i] * rounded_freq_loglik_fun(freq_lower[i], dist_type, loc, phi, kappa, resolution[d]);
         } else {
-          real log_cdf_u = dist_log_cdf_fun(freq_upper[i], dist_type, loc, phi, kappa);
-          real log_cdf_l = dist_log_cdf_fun(freq_lower[i], dist_type, loc, phi, kappa);
-          target += freq_count[i] * log_diff_exp(log_cdf_u, log_cdf_l);
+          target += freq_count[i] * interval_log_prob_fun(
+            freq_lower[i], freq_upper[i], dist_type, loc, phi, kappa);
         }
       }
     }
@@ -1101,9 +1116,8 @@ generated quantities {
           if (freq_lower[i] == freq_upper[i]) {
             ll_type5 += freq_count[i] * rounded_freq_loglik_fun(freq_lower[i], dist_type, loc, phi, kappa, resolution[d]);
           } else {
-            real log_cdf_u = dist_log_cdf_fun(freq_upper[i], dist_type, loc, phi, kappa);
-            real log_cdf_l = dist_log_cdf_fun(freq_lower[i], dist_type, loc, phi, kappa);
-            ll_type5 += freq_count[i] * log_diff_exp(log_cdf_u, log_cdf_l);
+            ll_type5 += freq_count[i] * interval_log_prob_fun(
+              freq_lower[i], freq_upper[i], dist_type, loc, phi, kappa);
           }
         }
         log_lik[idx]     = ll_type5;

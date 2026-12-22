@@ -231,7 +231,17 @@ subgroup_config <- list(
     H3N2 = list(subgroup = 'H3N2'),
     H5N1 = list(subgroup = 'H5N1'),
     InfluenzaA = list(subgroup = 'Influenza A'),
-    InfluenzaB = list(subgroup = 'Influenza B')
+    InfluenzaB = list(subgroup = 'Influenza B'),
+    # Reporting split (2026-08-19): pooling H5N1 (avian, primarily
+    # zoonotic transmission) with seasonal flu under one "Flu" headline
+    # estimate produces a P95 that isn't comparable to any external
+    # benchmark (e.g. Lessler et al.) - no source pools them. H2N2 is
+    # grouped with "seasonal" on transmission biology (human-adapted,
+    # person-to-person, like H1N1/H3N2) despite having caused the 1957
+    # pandemic, unlike H5N1's avian route. "nonseasonal" duplicates the
+    # H5N1 subgroup above under a clearer reporting label.
+    seasonal    = list(subgroup = c('H1N1', 'H2N2', 'H3N2', 'Influenza A', 'Influenza B')),
+    nonseasonal = list(subgroup = 'H5N1')
   )
 )
 

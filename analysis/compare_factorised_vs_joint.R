@@ -197,7 +197,10 @@ for (pathogen in pathogens) {
               " — previous entry has no fit; retrying.")
     }
 
-    stan_data <- existing_fact$stan_data
+    # Fits saved before the joint model gained its composite-quadrature panel
+    # counts carry a stan_data without n_panels_joint*; derive them rather
+    # than failing to initialise.
+    stan_data <- ensure_joint_panel_fields(existing_fact$stan_data)
     n_type12  <- sum(stan_data$summary_type %in% c(1L, 2L))
 
     # When no type-1/2 datasets are present the two likelihoods are identical;

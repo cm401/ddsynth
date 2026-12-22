@@ -47,10 +47,11 @@ check_scalar <- function(x, arg = deparse(substitute(x))) {
 #' @param x_seq Numeric vector of evaluation points (default: 500 points on
 #'   `[0, 30]`).
 #' @param n_draws Number of posterior draws to use (default: 500).
-#' @param L Number of study-level locations to integrate over per draw
-#'   (default: 2000). When `n_datasets < 5`, `mean(loc_d)` is used directly
-#'   for all `L` locations (i.e. no between-study sampling) for consistency
-#'   with the Stan generated quantities block — see
+#' @param L Number of study-level locations (and, for models with a per-study
+#'   dispersion hierarchy, dispersions) to integrate over per draw (default:
+#'   2000). When `n_datasets < 5`, `mean(loc_d)` (and `mean(phi_d)`, where
+#'   applicable) is used directly for all `L` draws (i.e. no between-study
+#'   sampling) for consistency with the Stan generated quantities block — see
 #'   [prepare_stan_data_from_datasets()] for details.
 #'
 #' @return A data frame with columns `x`, `median`, `mean`, `low`, `high`, and
@@ -65,6 +66,11 @@ compute_predictive_cdf <- function(fit, dist_name, x_seq = seq(0, 30, length.out
   # Determine number of datasets from the study-level location parameter
   n_datasets <- dim(sims$loc_d)[2]
 
+  # Models with a per-study dispersion hierarchy (point 4) have phi0/omega/
+  # phi_d instead of a single shared phi (gamma, and burr falling back to its
+  # shared-phi model, keep the latter - see burr_phid_reliable()).
+  has_hier_phi <- !is.null(sims$phi0)
+
   # Sample from posterior
   n_post <- length(sims$mu0)
   draws_idx <- sample(1:n_post, min(n_draws, n_post))
@@ -76,7 +82,6 @@ compute_predictive_cdf <- function(fit, dist_name, x_seq = seq(0, 30, length.out
     idx <- draws_idx[i]
     mu0   <- sims$mu0[idx]
     tau   <- sims$tau[idx]
-    phi   <- sims$phi[idx]
     kappa <- sims$kappa[idx]
 
     # Integrate over L study-level locations.
@@ -95,11 +100,27 @@ compute_predictive_cdf <- function(fit, dist_name, x_seq = seq(0, 30, length.out
       locs <- rnorm(L, mean = mu0, sd = tau)
     }
 
+    # Same n<5/n>=5 logic for dispersion, mirroring locs above: with a
+    # per-study dispersion hierarchy, marginalizing over the omega-implied
+    # LogNormal(log_phi0, omega) predictive distribution when n_datasets < 5
+    # would inflate p95 based on a poorly-identified omega rather than real
+    # heterogeneity - the same reasoning that motivates the mean(loc_d)
+    # fallback above. Models without the hierarchy (has_hier_phi == FALSE)
+    # keep a single shared phi, unchanged from before.
+    if (!has_hier_phi) {
+      phis <- rep(sims$phi[idx], L)
+    } else if (n_datasets < 5) {
+      phis <- rep(mean(sims$phi_d[idx, ]), L)
+    } else {
+      phis <- rlnorm(L, meanlog = sims$log_phi0[idx], sdlog = sims$omega[idx])
+    }
+
     # Compute CDF for each location and average
     cdf_l <- matrix(NA, nrow = L, ncol = length(x_seq))
 
     for (l in 1:L) {
       loc_d <- locs[l]
+      phi   <- phis[l]
 
       if (dist_name == "lognormal") {
         cdf_l[l, ] <- plnorm(x_seq, meanlog = loc_d, sdlog = phi)
@@ -156,6 +177,121 @@ compute_predictive_cdf <- function(fit, dist_name, x_seq = seq(0, 30, length.out
   # Return both the summary (for plotting the ribbon/line) and the raw matrix
   # (for computing consistent PI bounds on derived quantiles via extract_quantiles)
   list(summary = summary_df, cdf_mat = cdf_mat)
+}
+
+# --------------------------
+# Exceedance probability (Reviewer 2, point 12)
+# --------------------------
+
+#' Compute posterior exceedance probabilities from a fitted Stan model
+#'
+#' The manuscript's Introduction defines the exceedance probability as "the
+#' proportion of cases exceeding a given quarantine window" and promises it
+#' as a delivered output ("posterior estimates of policy-relevant quantities
+#' such as the predictive median, the 95th percentile and exceedance
+#' probabilities with calibrated uncertainty") - Reviewer 2, point 12, notes
+#' this was never actually delivered anywhere in the manuscript. This is
+#' `1 - CDF(threshold)` evaluated on the exact same posterior predictive
+#' mixture CDF [compute_predictive_cdf()] already computes for the
+#' predictive median/P95 (i.e. already marginalized over between-study
+#' location heterogeneity, and where applicable dispersion heterogeneity -
+#' see that function's docs), not new statistical machinery.
+#'
+#' @param fit A `stanfit` object.
+#' @param dist_name As in [compute_predictive_cdf()].
+#' @param thresholds Numeric vector of day thresholds to evaluate (default
+#'   `c(14, 21)`, two commonly-referenced quarantine windows - the
+#'   manuscript itself does not specify a threshold; pick whatever is
+#'   policy-relevant for the intended use).
+#' @param n_draws,L As in [compute_predictive_cdf()].
+#'
+#' @return A data frame, one row per threshold: `threshold`, `mean` (point
+#'   estimate), `low`/`high` (95% credible interval).
+#' @export
+compute_exceedance_probability <- function(fit, dist_name, thresholds = c(14, 21),
+                                            n_draws = 500, L = 2000) {
+  # Thresholds are folded into x_seq as exact grid points (not approximated)
+  # so 1 - CDF(threshold) never needs interpolation, just a column lookup.
+  x_max <- max(thresholds) * 1.1
+  x_seq <- sort(unique(c(seq(0, x_max, length.out = 500), thresholds)))
+
+  res <- compute_predictive_cdf(fit, dist_name, x_seq = x_seq, n_draws = n_draws, L = L)
+
+  rows <- lapply(thresholds, function(t) {
+    col <- which.min(abs(res$summary$x - t))
+    exceed <- 1 - res$cdf_mat[, col]
+    data.frame(threshold = t, mean = mean(exceed, na.rm = TRUE),
+               low  = stats::quantile(exceed, 0.025, na.rm = TRUE),
+               high = stats::quantile(exceed, 0.975, na.rm = TRUE),
+               row.names = NULL)
+  })
+  do.call(rbind, rows)
+}
+
+#' Exceedance probability table, one row per pathogen (Reviewer 2, point 12)
+#'
+#' Applies [compute_exceedance_probability()] to each pathogen's winning
+#' family, using the identical selection logic Table 1 uses (highest-weight
+#' family, in `model_weights`, that has a converged fit) - see
+#' `.build_table_rows()` in `R/table_utils.R` - so the reported family always
+#' matches Table 1's.
+#'
+#' @param all_results Nested list produced by `analysis/main_analysis.R`.
+#' @param model_weights Pre-computed output from
+#'   [compute_pathogen_model_bayes_factors()]. Computed internally if
+#'   `NULL` (slow - pre-compute and cache).
+#' @param thresholds As in [compute_exceedance_probability()].
+#' @param analysis Character scalar. Which analysis slot to use (default
+#'   `"filtered"`).
+#' @param rhat_threshold Numeric. Maximum acceptable Rhat for convergence
+#'   (default 1.05, matching [generate_results_table()]).
+#'
+#' @return A data frame, one row per (pathogen, threshold): `pathogen`,
+#'   `family`, `threshold`, `mean`, `low`, `high`.
+#' @export
+compute_pathogen_exceedance_table <- function(all_results, model_weights = NULL,
+                                              thresholds = c(14, 21),
+                                              analysis = "filtered", rhat_threshold = 1.05) {
+  if (is.null(model_weights)) {
+    message("No model_weights supplied - running compute_pathogen_model_bayes_factors() now. ",
+            "Consider pre-computing: mw <- compute_pathogen_model_bayes_factors(all_results)")
+    model_weights <- compute_pathogen_model_bayes_factors(all_results)
+  }
+
+  rows <- list()
+  for (pathogen in names(all_results)) {
+    weights <- model_weights[[pathogen]]
+    if (is.null(weights) || length(weights) == 0L) next
+
+    best_dist <- NULL
+    best_res  <- NULL
+    for (cand in names(weights)) {
+      r <- all_results[[pathogen]][[analysis]][[cand]]
+      if (is.null(r) || isTRUE(r$skipped) || is.null(r$fit)) next
+      if (!.fit_has_converged(r$fit, rhat_threshold)) next
+      best_dist <- cand
+      best_res  <- r
+      break
+    }
+    if (is.null(best_dist)) next
+
+    cdf_dname <- .DIST_CDF_NAME[[best_dist]]
+    exc <- tryCatch(
+      compute_exceedance_probability(best_res$fit, cdf_dname, thresholds = thresholds),
+      error = function(e) { message("  [WARN] exceedance probability failed for ",
+                                     pathogen, "/", best_dist, ": ", conditionMessage(e)); NULL }
+    )
+    if (is.null(exc)) next
+
+    rows[[length(rows) + 1L]] <- data.frame(
+      pathogen = pathogen, family = best_dist,
+      threshold = exc$threshold, mean = exc$mean, low = exc$low, high = exc$high,
+      stringsAsFactors = FALSE
+    )
+  }
+
+  if (length(rows) == 0L) return(data.frame())
+  do.call(rbind, rows)
 }
 
 # -------------------------- 
@@ -852,7 +988,74 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
   stan_data$n_panels_stat2 <- as.array(n_panels_stat2)
   stan_data$n_panels_stat3 <- as.array(n_panels_stat3)
 
+  jp <- .joint_panel_counts(n_panels_stat1, n_panels_stat2, n_panels_stat3)
+  stan_data$n_panels_joint1 <- as.array(jp[, 1])
+  stan_data$n_panels_joint2 <- as.array(jp[, 2])
+  stan_data$n_panels_joint3 <- as.array(jp[, 3])
+
   return(stan_data)
+}
+
+# Panel counts for the joint model's 3D composite quadrature.
+#
+# The joint rule is a tensor product, so cost grows as the PRODUCT of the
+# three per-dimension panel counts (times 7^3 nodes), not their sum as in the
+# factorised model.
+#
+# Deliberately BALANCED, not proportional to the per-statistic rho counts the
+# factorised model uses. Total error is governed by the worst-resolved
+# dimension, so spending the budget unevenly is actively counterproductive.
+# Measured on COVID-19 d11 (n=2907, lognormal, median+range), against a
+# converged (10,10,8) reference:
+#
+#   panels    nodes    abs error
+#   1,1,1       343     1.697      <- old single-panel rule's resolution
+#   2,2,2     2,744     0.0345
+#   3,3,3     9,261     0.0045
+#   5,5,2    17,150     0.0653     <- rho-proportional: 6x the nodes of
+#                                     (2,2,2) for twice the error
+#   4,4,4    21,952     0.0002
+#
+# So: take the difficulty signal from the rho rule (the max across the three
+# statistics), but spend it evenly, capped by a node budget. Budget 10000
+# admits 3 panels/dimension, which is ~375x more accurate than the old rule
+# at ~74x its node count; the corpus's easier datasets fall below the cap and
+# cost proportionally less.
+.joint_panel_counts <- function(p1, p2, p3, node_budget = 10000L, nodes_per_panel = 7L) {
+  stopifnot(length(p1) == length(p2), length(p2) == length(p3))
+  m_max <- max(1L, as.integer(floor(node_budget^(1 / 3) / nodes_per_panel)))
+  # Unnamed by design: columns 1-3 are the three dimensions positionally, and
+  # dimnames would otherwise leak into single-element extractions downstream.
+  m <- unname(pmax(1L, pmin(as.integer(pmax(p1, p2, p3)), m_max)))
+  matrix(rep(m, 3L), ncol = 3L)
+}
+
+#' Add the joint model's quadrature panel fields to an existing `stan_data`
+#'
+#' The joint Stan models now require `n_panels_joint1/2/3`.
+#' [prepare_stan_data_from_datasets()] emits them, but `stan_data` objects
+#' saved before that change (e.g. inside fits from an earlier corpus run, which
+#' `analysis/compare_factorised_vs_joint.R` deliberately reuses rather than
+#' re-preparing) do not have them, and the model would fail to initialise with
+#' "variable does not exist". This derives them from the factorised
+#' `n_panels_stat*` fields already present and leaves existing values alone.
+#'
+#' @param stan_data A Stan data list.
+#' @return The same list with `n_panels_joint1/2/3` guaranteed present.
+#' @export
+ensure_joint_panel_fields <- function(stan_data) {
+  if (!is.null(stan_data$n_panels_joint1)) return(stan_data)
+  if (is.null(stan_data$n_panels_stat1)) {
+    stop("stan_data has no n_panels_stat1; cannot derive joint panel counts.",
+         call. = FALSE)
+  }
+  jp <- .joint_panel_counts(stan_data$n_panels_stat1,
+                            stan_data$n_panels_stat2,
+                            stan_data$n_panels_stat3)
+  stan_data$n_panels_joint1 <- as.array(jp[, 1])
+  stan_data$n_panels_joint2 <- as.array(jp[, 2])
+  stan_data$n_panels_joint3 <- as.array(jp[, 3])
+  stan_data
 }
 
 # Adaptive quadrature panel count for order-statistic rounding likelihoods --
@@ -2240,6 +2443,116 @@ create_scenario <- function(scenario_name,
 
 
 
+#' Build one simulation-study scenario row
+#'
+#' The scenario schema for the point-2 simulation study. Every argument after
+#' `summary_props` is an extension added for the misspecification arms, and
+#' every one defaults to the value that reproduces the pre-existing
+#' well-specified behaviour, so adding columns does not change any existing
+#' scenario.
+#'
+#' @param name,group Scenario name and group label.
+#' @param dist Generating distribution family.
+#' @param D,N Number of datasets, and per-dataset sample size.
+#' @param mu0,tau,phi,kappa True population parameters.
+#' @param summary_props Named numeric vector of summary-type proportions.
+#'   `p1`-`p4` are required; `p5`-`p7` are optional and default to 0.
+#' @param fit_dist Family to *fit*. Defaults to `dist` (well-specified).
+#'   Setting it to something else is the wrong-family misspecification arm.
+#' @param omega Between-study SD of log dispersion used to *generate* data.
+#'   `0` (default) means a single shared dispersion, the pre-point-4
+#'   behaviour.
+#' @param fit_variant Which model to fit: `"auto"` (default, the standard
+#'   family-gated rule), `"hierarchical"` or `"shared_phi"` to force one.
+#'   Forcing both on the same data is the shared-vs-hierarchical arm.
+#' @param round_order_stats,resolution Rounding of generated order
+#'   statistics. Defaults `TRUE` / `1` (whole-day), which is the
+#'   well-specified case - see [generate_hierarchical_data_mixed()].
+#' @param mix_weight,mix_loc_shift Within-study contamination: a fraction
+#'   `mix_weight` of each study's observations drawn from a component
+#'   shifted by `mix_loc_shift` on the log scale. `0`/`0` (default) means no
+#'   mixture.
+#' @param trunc_time Right-truncation time in days for summary types 6/7,
+#'   or `NA` (default) for no truncation.
+#' @param format_rule How summary types are assigned across datasets:
+#'   `"independent"` (default, i.i.d. from `summary_props`), `"by_size"`
+#'   (format correlated with study size), or `"by_era"`.
+#' @param ipd_fraction Fraction of datasets supplied as individual-level
+#'   data rather than summary statistics. `0` (default) is summary-only.
+#' @param n_reps Replicates for this scenario, or `NA` (default) to use the
+#'   study-wide default. Allows cheap arms more replicates than expensive
+#'   ones.
+#'
+#' @return A one-row data frame.
+#' @export
+simulation_scenario_row <- function(name, group, dist, D, N, mu0, tau, phi, kappa,
+                                    summary_props,
+                                    fit_dist          = NULL,
+                                    omega             = 0,
+                                    fit_variant       = c("auto", "hierarchical", "shared_phi"),
+                                    round_order_stats = TRUE,
+                                    resolution        = 1,
+                                    mix_weight        = 0,
+                                    mix_loc_shift     = 0,
+                                    trunc_time        = NA_real_,
+                                    format_rule       = c("independent", "by_size", "by_era"),
+                                    ipd_fraction      = 0,
+                                    n_reps            = NA_integer_) {
+
+  fit_variant <- match.arg(fit_variant)
+  format_rule <- match.arg(format_rule)
+  if (is.null(fit_dist)) fit_dist <- dist
+
+  p <- summary_props
+  for (k in c("p1", "p2", "p3", "p4", "p5", "p6", "p7")) if (is.na(p[k])) p[k] <- 0
+  props <- vapply(c("p1", "p2", "p3", "p4", "p5", "p6", "p7"),
+                  function(k) unname(p[[k]]), numeric(1))
+  if (abs(sum(props) - 1) > 1e-8) {
+    stop("summary_props must sum to 1; got ", format(sum(props)), call. = FALSE)
+  }
+
+  # Scalar summary_type is defined only when one proportion is 1; otherwise
+  # the mix is described by the proportion columns and this is NA.
+  st <- if (any(props == 1)) which(props == 1) else NA_integer_
+
+  data.frame(
+    scenario_name       = name,
+    scenario_group      = group,
+    dist_type           = dist,
+    fit_dist_type       = fit_dist,
+    n_datasets          = as.integer(D),
+    mu0                 = mu0,
+    tau                 = tau,
+    phi                 = phi,
+    omega               = omega,
+    kappa               = kappa,
+    n_obs_mean          = N,
+    n_obs_sd            = 0,
+    n_obs_min           = N,
+    n_obs_max           = N,
+    summary_type_1_prop = props[1],
+    summary_type_2_prop = props[2],
+    summary_type_3_prop = props[3],
+    summary_type_4_prop = props[4],
+    summary_type_5_prop = props[5],
+    summary_type_6_prop = props[6],
+    summary_type_7_prop = props[7],
+    summary_type        = as.integer(st),
+    vary_n              = FALSE,
+    fit_variant         = fit_variant,
+    round_order_stats   = round_order_stats,
+    resolution          = resolution,
+    mix_weight          = mix_weight,
+    mix_loc_shift       = mix_loc_shift,
+    trunc_time          = trunc_time,
+    format_rule         = format_rule,
+    ipd_fraction        = ipd_fraction,
+    n_reps              = as.integer(n_reps),
+    stringsAsFactors    = FALSE
+  )
+}
+
+
 #' Generate a comprehensive set of scenarios
 #'
 #' Builds the master scenario grid used by both \code{run_simulation_study.R}
@@ -2272,7 +2585,16 @@ generate_scenario_library <- function(include_homogeneous = TRUE,
                                       include_freq_table = FALSE,
                                       include_burr12 = FALSE,
                                       include_gengamma = FALSE,
-                                      include_gg_limitation = FALSE) {
+                                      include_gg_limitation = FALSE,
+                                      seed = 20260101L) {
+
+  # create_scenario() draws the realized per-dataset n_obs and summary_type
+  # vectors with runif()/sample(), so without a fixed seed the *definition* of
+  # a named scenario changes between R sessions. Since the per-scenario result
+  # cache is keyed on scenario_name, an unseeded resume silently appends
+  # replicates generated under a different recipe to the same file. Seed here
+  # so the grid is a deterministic function of its arguments.
+  if (!is.null(seed)) set.seed(seed)
 
   scenarios <- list()
   idx <- 1
@@ -2994,6 +3316,29 @@ compute_median_bias <- function(fit, param_name, true_value) {
   }
 }
 
+# Population-level dispersion draws, for either parameterization.
+#
+# The point-4 hierarchical model exposes phi0/omega/phi_d; the shared-phi
+# model exposes a single scalar phi. phi0 is the population-mean analogue of
+# the old scalar phi, so it is what the simulation's true `phi` compares to.
+#
+# Must index with [[ ]] and exact names: `draws$log_phi` and `draws$phi`
+# partial-match TWO names each on the hierarchical model (log_phi0 /
+# log_phi_d_raw, and phi0 / phi_d), which R resolves to NULL rather than
+# erroring - the silent-NA failure mode that broke the whole simulation
+# pipeline after the point-4 reparameterization.
+.population_phi_draws <- function(draws) {
+  if (!is.null(draws[["phi0"]])) return(draws[["phi0"]])
+  if (!is.null(draws[["phi"]]))  return(draws[["phi"]])
+  stop("posterior draws contain neither 'phi0' (hierarchical) nor 'phi' (shared-phi)")
+}
+
+# Name of the population dispersion parameter in this fit, for functions that
+# look parameters up by string (check_coverage(), compute_median_bias()).
+.population_phi_name <- function(fit) {
+  if ("phi0" %in% fit@model_pars) "phi0" else "phi"
+}
+
 #' Compute Integrated Quadratic Distance (IQD)
 #'
 #' @param fit Stan fit object
@@ -3009,7 +3354,7 @@ compute_iqd <- function(fit, true_params, dist_type, x_grid = NULL) {
   # Extract posterior samples
   mu0_samples   <- draws$mu0
   tau_samples   <- exp(draws$log_tau)
-  phi_samples   <- exp(draws$log_phi)
+  phi_samples   <- .population_phi_draws(draws)
   kappa_samples <- draws$kappa
   loc_d_samples <- draws$loc_d          # [n_samples x n_datasets]
 
@@ -3190,9 +3535,11 @@ compute_posterior_predictive_quantile_ci <- function(fit,
   draw_idx <- sample.int(n_post, min(n_post_draws, n_post))
   q_mat    <- matrix(NA_real_, nrow = length(draw_idx), ncol = length(probs))
 
+  phi_draws <- .population_phi_draws(draws)
+
   for (i in seq_along(draw_idx)) {
     idx     <- draw_idx[i]
-    phi_s   <- draws$phi[idx]
+    phi_s   <- phi_draws[idx]
     kappa_s <- draws$kappa[idx]
 
     # Mirror compute_predictive_cdf: when n_datasets < 5, mu0 and tau are
@@ -3509,11 +3856,11 @@ run_simulation_study_generalized <- function(n_sim,
 
       coverage_mu0 <- check_coverage(fit, "mu0", sim_data$true_params$mu0)
       coverage_tau <- check_coverage(fit, "tau", sim_data$true_params$tau)
-      coverage_phi <- check_coverage(fit, "phi", sim_data$true_params$phi)
+      coverage_phi <- check_coverage(fit, .population_phi_name(fit), sim_data$true_params$phi)
 
       bias_mu0 <- compute_median_bias(fit, "mu0", sim_data$true_params$mu0)
       bias_tau <- compute_median_bias(fit, "tau", sim_data$true_params$tau)
-      bias_phi <- compute_median_bias(fit, "phi", sim_data$true_params$phi)
+      bias_phi <- compute_median_bias(fit, .population_phi_name(fit), sim_data$true_params$phi)
 
       iqd <- compute_iqd(fit, sim_data$true_params, scenario$dist_type)
 
@@ -3770,11 +4117,11 @@ run_simulation_study_generalized_non_parallel <- function(n_sim,
         # Compute metrics
         coverage_mu0 <- check_coverage(fit, "mu0", sim_data$true_params$mu0)
         coverage_tau <- check_coverage(fit, "tau", sim_data$true_params$tau)
-        coverage_phi <- check_coverage(fit, "phi", sim_data$true_params$phi)
+        coverage_phi <- check_coverage(fit, .population_phi_name(fit), sim_data$true_params$phi)
         
         bias_mu0 <- compute_median_bias(fit, "mu0", sim_data$true_params$mu0)
         bias_tau <- compute_median_bias(fit, "tau", sim_data$true_params$tau)
-        bias_phi <- compute_median_bias(fit, "phi", sim_data$true_params$phi)
+        bias_phi <- compute_median_bias(fit, .population_phi_name(fit), sim_data$true_params$phi)
         
         # Compute relative bias
         rel_bias_mu0 <- bias_mu0 / sim_data$true_params$mu0
@@ -3882,10 +4229,19 @@ run_simulation_study_generalized_non_parallel <- function(n_sim,
 #'   (sample from types 1-3 with those probabilities), or a length-4 probability
 #'   vector (sample from types 1-4 with those probabilities). Type 4 produces a
 #'   frequency table of observations rounded to the nearest whole day.
-#' @param round_order_stats If `TRUE`, the median/min/max/Q1/Q3 reported for
-#'   summary types 1 and 2 are rounded to the nearest multiple of
+#' @param round_order_stats If `TRUE` (default), the median/min/max/Q1/Q3
+#'   reported for summary types 1 and 2 are rounded to the nearest multiple of
 #'   `resolution` before being returned, matching how these statistics are
 #'   actually reported in the literature.
+#'
+#'   Defaults to `TRUE` because the Stan likelihood has no exact-value path
+#'   for summary types 1/2: `order_stat_rounded_loglik_fun()` always
+#'   integrates over `[v - resolution/2, v + resolution/2]`, and the model
+#'   rejects `resolution <= 0`. Generating unrounded values therefore fits
+#'   exact order statistics under a rounding likelihood - a misspecification
+#'   that corresponds to no real data, since real reported statistics are
+#'   always rounded. Setting this to `FALSE` with type 1/2 datasets present
+#'   is deliberately warned about for that reason.
 #' @param resolution Rounding grid in days, used only when
 #'   `round_order_stats = TRUE`. Default `1` (nearest whole day); pass e.g.
 #'   `1/24` to simulate hour-resolution reporting. Recorded in the returned
@@ -3899,9 +4255,10 @@ generate_hierarchical_data_mixed <- function(n_datasets,
                                              mu0,
                                              tau,
                                              phi,
+                                             omega = 0,
                                              kappa = 1.0,
                                              summary_type = NULL,
-                                             round_order_stats = FALSE,
+                                             round_order_stats = TRUE,
                                              resolution = 1) {
 
   dist_type <- match.arg(dist_type)
@@ -3932,15 +4289,36 @@ generate_hierarchical_data_mixed <- function(n_datasets,
   if (length(summary_type) != n_datasets) {
     stop("Length of summary_type must equal n_datasets or be a single value")
   }
-  
+
+  # Unrounded type-1/2 data is fitted under a rounding likelihood regardless
+  # (Stan has no exact-value path for those types), so this combination is
+  # misspecified rather than "well-specified with exact data".
+  if (!round_order_stats && any(summary_type %in% c(1L, 2L))) {
+    warning("round_order_stats = FALSE with summary types 1/2: the Stan model ",
+            "still integrates over +/- resolution/2, so exact order statistics ",
+            "will be fitted under a rounding likelihood (misspecified). Use ",
+            "round_order_stats = TRUE for the well-specified case.",
+            call. = FALSE)
+  }
+
   # Generate study-specific location parameters
   loc_d <- rnorm(n_datasets, mean = mu0, sd = tau)
-  
+
+  # Generate study-specific dispersion parameters (point 4). Non-centered,
+  # matching the Stan model's own parameterization exactly
+  # (phi_d = exp(log_phi0 + omega * log_phi_d_raw), log_phi_d_raw ~ N(0,1)):
+  # omega = 0 collapses phi_d to phi for every study, i.e. the pre-point-4
+  # shared-phi behaviour exactly (see "Validate: omega=0 recovers current
+  # model" in REVISION_TODO.md).
+  phi_d <- exp(log(phi) + omega * rnorm(n_datasets))
+
   # Initialize storage
   obs_stat1      <- numeric(n_datasets)
   obs_stat2      <- numeric(n_datasets)
   obs_stat3      <- numeric(n_datasets)
-  resolution_vec <- rep(1, n_datasets)  # unused (placeholder) for non-type-1/2 datasets
+  # Shipped to Stan as `resolution`. Genuinely a placeholder for types 3-5,
+  # but load-bearing for types 1/2, which always integrate over +/- res/2.
+  resolution_vec <- rep(1, n_datasets)
   freq_tables    <- vector("list", n_datasets)
   
   # Generate data for each dataset
@@ -3948,35 +4326,36 @@ generate_hierarchical_data_mixed <- function(n_datasets,
     n <- n_obs[d]
     loc <- loc_d[d]
     st <- summary_type[d]
-    
+    phi_use <- phi_d[d]
+
     # Generate raw data based on distribution type
     if (dist_type == "lognormal") {
-      data_d <- rlnorm(n, meanlog = loc, sdlog = phi)
+      data_d <- rlnorm(n, meanlog = loc, sdlog = phi_use)
 
     } else if (dist_type == "gamma") {
       mean_d <- exp(loc)
-      shape  <- phi
+      shape  <- phi_use
       rate   <- shape / mean_d
       data_d <- rgamma(n, shape = shape, rate = rate)
 
     } else if (dist_type == "weibull") {
       scale  <- exp(loc)
-      shape  <- phi
+      shape  <- phi_use
       data_d <- rweibull(n, shape = shape, scale = scale)
 
     } else if (dist_type == "burr12") {
       # Burr XII via inverse-CDF: Q(u) = lambda * (u^(-1/k) - 1)^(1/c)
-      # lambda = exp(loc), c = phi, k = kappa.
+      # lambda = exp(loc), c = phi_d[d], k = kappa (shared).
       lambda <- exp(loc)
       u      <- runif(n)
-      data_d <- lambda * (u^(-1.0 / kappa) - 1.0)^(1.0 / phi)
+      data_d <- lambda * (u^(-1.0 / kappa) - 1.0)^(1.0 / phi_use)
 
     } else if (dist_type == "gengamma") {
-      # Generalised Gamma (Prentice): mu = loc, sigma = phi, Q = kappa.
+      # Generalised Gamma (Prentice): mu = loc, sigma = phi_d[d], Q = kappa (shared).
       # T = exp(mu + sigma/Q * log(Q^2 * Y)),  Y ~ Gamma(1/Q^2, 1).
       gs     <- 1.0 / kappa^2
       y      <- rgamma(n, shape = gs, rate = 1)
-      data_d <- exp(loc + phi / kappa * log(kappa^2 * y))
+      data_d <- exp(loc + phi_use / kappa * log(kappa^2 * y))
     }
     
     # Compute summary statistics based on type for this specific dataset
@@ -4040,8 +4419,10 @@ generate_hierarchical_data_mixed <- function(n_datasets,
 
   # Per-order-statistic adaptive quadrature panel count (Lever 3; performance
   # only, see prepare_stan_data_from_datasets() for the real-data version).
-  # Uses the known true phi/kappa directly rather than a method-of-moments
-  # guess, since ground truth is available here.
+  # Uses the known true phi_d[d]/kappa directly rather than a method-of-
+  # moments guess, since ground truth is available here - phi_d[d], not the
+  # population-mean phi, is the value that actually determines each
+  # dataset's own quadrature difficulty.
   dist_type_int <- switch(dist_type,
                           "lognormal" = 1L, "gamma" = 2L, "weibull" = 3L,
                           "burr12"    = 4L, "gengamma" = 5L)
@@ -4050,30 +4431,34 @@ generate_hierarchical_data_mixed <- function(n_datasets,
   n_panels_stat3 <- integer(n_datasets)
   for (d in seq_len(n_datasets)) {
     n <- n_obs[d]
+    phi_use <- phi_d[d]
     if (summary_type[d] == 1L) {
       k_median <- (n + 1L) %/% 2L
-      n_panels_stat1[d] <- .order_stat_n_panels(obs_stat1[d], n, k_median, resolution_vec[d], dist_type_int, phi, kappa)
-      n_panels_stat2[d] <- .order_stat_n_panels(obs_stat2[d], n, 1L,       resolution_vec[d], dist_type_int, phi, kappa)
-      n_panels_stat3[d] <- .order_stat_n_panels(obs_stat3[d], n, n,        resolution_vec[d], dist_type_int, phi, kappa)
+      n_panels_stat1[d] <- .order_stat_n_panels(obs_stat1[d], n, k_median, resolution_vec[d], dist_type_int, phi_use, kappa)
+      n_panels_stat2[d] <- .order_stat_n_panels(obs_stat2[d], n, 1L,       resolution_vec[d], dist_type_int, phi_use, kappa)
+      n_panels_stat3[d] <- .order_stat_n_panels(obs_stat3[d], n, n,        resolution_vec[d], dist_type_int, phi_use, kappa)
     } else if (summary_type[d] == 2L) {
       k_median <- (n + 1L) %/% 2L
       k_q25 <- max((n + 1L) %/% 4L, 1L)
       k_q75 <- min(max((3L * (n + 1L)) %/% 4L, k_q25 + 1L), n)
-      n_panels_stat1[d] <- .order_stat_n_panels(obs_stat1[d], n, k_median, resolution_vec[d], dist_type_int, phi, kappa)
-      n_panels_stat2[d] <- .order_stat_n_panels(obs_stat2[d], n, k_q25,    resolution_vec[d], dist_type_int, phi, kappa)
-      n_panels_stat3[d] <- .order_stat_n_panels(obs_stat3[d], n, k_q75,    resolution_vec[d], dist_type_int, phi, kappa)
+      n_panels_stat1[d] <- .order_stat_n_panels(obs_stat1[d], n, k_median, resolution_vec[d], dist_type_int, phi_use, kappa)
+      n_panels_stat2[d] <- .order_stat_n_panels(obs_stat2[d], n, k_q25,    resolution_vec[d], dist_type_int, phi_use, kappa)
+      n_panels_stat3[d] <- .order_stat_n_panels(obs_stat3[d], n, k_q75,    resolution_vec[d], dist_type_int, phi_use, kappa)
     } else {
       n_panels_stat1[d] <- 24L; n_panels_stat2[d] <- 24L; n_panels_stat3[d] <- 24L
     }
   }
+  n_panels_joint <- .joint_panel_counts(n_panels_stat1, n_panels_stat2, n_panels_stat3)
 
   list(
     true_params = list(
       mu0   = mu0,
       tau   = tau,
       phi   = phi,
+      omega = omega,
       kappa = kappa,
-      loc_d = loc_d
+      loc_d = loc_d,
+      phi_d = phi_d
     ),
     obs_data = list(
       n_datasets   = n_datasets,
@@ -4092,6 +4477,11 @@ generate_hierarchical_data_mixed <- function(n_datasets,
       n_panels_stat1 = as.array(n_panels_stat1),
       n_panels_stat2 = as.array(n_panels_stat2),
       n_panels_stat3 = as.array(n_panels_stat3),
+      # Capped counts for the joint model's 3D tensor rule (see
+      # .joint_panel_counts()); ignored by the factorised model.
+      n_panels_joint1 = as.array(n_panels_joint[, 1]),
+      n_panels_joint2 = as.array(n_panels_joint[, 2]),
+      n_panels_joint3 = as.array(n_panels_joint[, 3]),
       # Frequency table fields (populated only when summary_type == 4)
       n_freq_total = length(freq_value_flat),
       freq_value   = as.array(freq_value_flat),
