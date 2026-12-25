@@ -51,6 +51,7 @@ reference:
       - detect_resolution
       - dataset_format_group
       - ensure_joint_panel_fields
+      - ensure_covariate_fields
       - burr_phid_reliable
       - starts_with("gamma_")
       - pre_inference_checks

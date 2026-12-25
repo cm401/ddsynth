@@ -539,6 +539,12 @@ data {
 
   real log_kappa_mean;
   real<lower=0> log_kappa_sd;
+
+  // Study-level covariates (zero columns switches them off); see
+  // POINT6_FORMAT_COVARIATE_PLAN.md. mu0 refers to a study with X = 0.
+  int<lower=0> n_cov_loc;
+  matrix[n_datasets, n_cov_loc] X_loc;
+  real<lower=0> beta_loc_sd;
 }
 
 transformed data {
@@ -615,6 +621,7 @@ parameters {
   real log_phi;
   real log_kappa;
   vector[n_datasets] loc_d_raw;
+  vector[n_cov_loc] beta_loc;      // Covariate effects on location
 }
 
 transformed parameters {
@@ -622,6 +629,7 @@ transformed parameters {
   real<lower=0> phi   = exp(log_phi);
   real<lower=0> kappa = exp(log_kappa);
   vector[n_datasets] loc_d = mu0 + tau * loc_d_raw;
+  if (n_cov_loc > 0) loc_d += X_loc * beta_loc;
 }
 
 model {
@@ -631,6 +639,7 @@ model {
   log_kappa ~ normal(log_kappa_mean, log_kappa_sd);
 
   loc_d_raw ~ std_normal();
+  beta_loc ~ normal(0, beta_loc_sd);
 
   for (d in 1:n_datasets) {
     real loc = loc_d[d];

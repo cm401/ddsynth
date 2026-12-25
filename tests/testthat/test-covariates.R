@@ -1,0 +1,59 @@
+# Tests for the study-level covariate fields passed to Stan.
+
+ds <- list(d1 = list(median = 7, min = 3, max = 14, n = 20),
+           d2 = list(median = 9, Q1 = 5, Q3 = 12, n = 30),
+           d3 = list(freq_value = 4:6, freq_count = c(2, 5, 3)))
+prep <- function(...) suppressWarnings(prepare_stan_data_from_datasets(ds, ...))
+cov_fields <- c("n_cov_loc", "X_loc", "beta_loc_sd", "n_cov_disp", "X_disp", "gamma_disp_sd")
+
+test_that("covariates are off by default for every family", {
+  for (k in 1:5) {
+    sd <- prep(dist_type = k)
+    expect_equal(c(sd$n_cov_loc, sd$n_cov_disp), c(0, 0))
+    expect_equal(dim(sd$X_loc), c(3L, 0L))
+    expect_equal(dim(sd$X_disp), c(3L, 0L))
+  }
+})
+
+test_that("vectors and matrices become one column per covariate", {
+  sd <- prep(loc_covariates = c(1, 1, 0), disp_covariates = cbind(a = c(1, 1, 0), b = 1:3))
+  expect_equal(sd$X_loc, matrix(c(1, 1, 0)))
+  expect_equal(sd$n_cov_loc, 1L)
+  expect_equal(dim(sd$X_disp), c(3L, 2L))
+  expect_equal(prep(loc_covariates = c(TRUE, TRUE, FALSE))$X_loc, sd$X_loc)
+})
+
+test_that("invalid covariates are rejected", {
+  expect_error(prep(loc_covariates = c(1, 0)), "one row per dataset")
+  expect_error(prep(loc_covariates = c(1, NA, 0)), "missing values")
+  expect_error(prep(loc_covariates = c("S", "S", "I")), "numeric")
+  expect_error(prep(dist_type = 2, disp_covariates = c(1, 1, 0)), "gamma")
+  expect_equal(prep(dist_type = 2, loc_covariates = c(1, 1, 0))$n_cov_loc, 1L)
+})
+
+test_that("covariate prior SDs can be overridden", {
+  sd <- prep(custom_priors = list(beta_loc_sd = 0.25))
+  expect_equal(c(sd$beta_loc_sd, sd$gamma_disp_sd), c(0.25, 0.5))
+})
+
+test_that("ensure_covariate_fields() upgrades old data and keeps existing values", {
+  full <- prep(loc_covariates = c(1, 1, 0))
+  old  <- full[setdiff(names(full), cov_fields)]
+  expect_equal(ensure_covariate_fields(old)[cov_fields], prep()[cov_fields],
+               ignore_attr = TRUE)
+  expect_identical(ensure_covariate_fields(full), full)
+})
+
+test_that("initial values match the number of covariates", {
+  init <- make_stan_init_fn(prep(loc_covariates = c(1, 1, 0)))()
+  expect_equal(as.vector(init$beta_loc), 0)
+  expect_length(init$gamma_disp, 0L)
+})
+
+test_that("the simulation generator emits the covariate fields", {
+  sim <- generate_hierarchical_data_mixed(
+    n_datasets = 3, n_obs = 20, dist_type = "lognormal",
+    mu0 = 1.8, tau = 0.4, phi = 0.4, summary_type = c(1, 2, 3)
+  )
+  expect_true(all(cov_fields %in% names(sim$obs_data)))
+})

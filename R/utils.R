@@ -601,7 +601,13 @@ dataset_format_group <- function(d) {
 #'   are the prior for `log_phi0` (population-mean dispersion);
 #'   `log_omega_mean`/`log_omega_sd` are the prior for `log_omega`, the
 #'   between-study SD of log dispersion (per-study `phi_d` is hierarchical,
-#'   not a shared scalar).
+#'   not a shared scalar). `beta_loc_sd` and `gamma_disp_sd` (default 0.5)
+#'   are the prior SDs of the covariate effects.
+#' @param loc_covariates,disp_covariates Optional study-level covariates on
+#'   location and on log dispersion, as a numeric vector or matrix with one
+#'   row per dataset. `NULL` (default) fits the model without covariates.
+#'   Dispersion covariates need per-study dispersion, so they are not
+#'   available for gamma.
 #'
 #' @details
 #' **Distribution-specific defaults for `log_phi`:**
@@ -640,7 +646,9 @@ dataset_format_group <- function(d) {
 #' @export
 prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
                                             use_custom_priors = 0,
-                                            custom_priors = list()) {
+                                            custom_priors = list(),
+                                            loc_covariates = NULL,
+                                            disp_covariates = NULL) {
 
   # Apply distribution-specific defaults for log_phi_mean/log_phi_sd,
   # log_omega_mean (log_omega_sd stays flat, see below), and
@@ -699,7 +707,9 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
     log_omega_mean = dist_defaults$log_omega_mean,
     log_omega_sd   = 0.5,
     log_kappa_mean = dist_defaults$log_kappa_mean,
-    log_kappa_sd   = dist_defaults$log_kappa_sd
+    log_kappa_sd   = dist_defaults$log_kappa_sd,
+    beta_loc_sd    = 0.5,
+    gamma_disp_sd  = 0.5
   )
 
   # User-supplied values in custom_priors override defaults; anything not
@@ -707,6 +717,13 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
   custom_priors <- modifyList(defaults, custom_priors)
 
   n_datasets <- length(datasets)
+
+  X_loc  <- .covariate_matrix(loc_covariates, n_datasets, "loc_covariates")
+  X_disp <- .covariate_matrix(disp_covariates, n_datasets, "disp_covariates")
+  if (dist_type == 2 && ncol(X_disp) > 0) {
+    stop("'disp_covariates' cannot be used with gamma, which has one shared phi.",
+         call. = FALSE)
+  }
 
   if (n_datasets < 5) {
     warning(
@@ -1055,7 +1072,46 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
   stan_data$n_panels_joint2 <- as.array(jp[, 2])
   stan_data$n_panels_joint3 <- as.array(jp[, 3])
 
+  stan_data$n_cov_loc     <- ncol(X_loc)
+  stan_data$X_loc         <- X_loc
+  stan_data$beta_loc_sd   <- custom_priors$beta_loc_sd
+  stan_data$n_cov_disp    <- ncol(X_disp)
+  stan_data$X_disp        <- X_disp
+  stan_data$gamma_disp_sd <- custom_priors$gamma_disp_sd
+
   return(stan_data)
+}
+
+# Validate covariates and return a matrix with one row per dataset (zero
+# columns for NULL).
+.covariate_matrix <- function(x, n_datasets, arg) {
+  if (is.null(x)) return(matrix(numeric(0), nrow = n_datasets, ncol = 0L))
+  if (is.data.frame(x) || !(is.numeric(x) || is.logical(x))) {
+    stop("'", arg, "' must be a numeric vector or matrix.", call. = FALSE)
+  }
+  x <- unname(as.matrix(x)) + 0
+  if (nrow(x) != n_datasets) {
+    stop("'", arg, "' must have one row per dataset (", n_datasets, "), not ",
+         nrow(x), ".", call. = FALSE)
+  }
+  if (!all(is.finite(x))) stop("'", arg, "' must not contain missing values.", call. = FALSE)
+  x
+}
+
+#' Add empty covariate fields to an existing `stan_data`
+#'
+#' The Stan models require the covariate fields, which `stan_data` saved by
+#' earlier versions does not have. This adds the zero-column defaults (no
+#' covariates) and leaves existing values alone.
+#'
+#' @param stan_data A Stan data list.
+#' @return The same list with all covariate fields present.
+#' @export
+ensure_covariate_fields <- function(stan_data) {
+  empty <- .covariate_matrix(NULL, stan_data[["n_datasets"]], "X")
+  defaults <- list(n_cov_loc = 0L, X_loc = empty, beta_loc_sd = 0.5,
+                   n_cov_disp = 0L, X_disp = empty, gamma_disp_sd = 0.5)
+  c(stan_data, defaults[setdiff(names(defaults), names(stan_data))])
 }
 
 # Panel counts for the joint model's 3D composite quadrature.
@@ -2221,7 +2277,8 @@ pre_inference_checks <- function(datasets,
   # ── Check 4: Log-likelihood surface scan ──────────────────────────────────
   # unconstrain_pars() needs a value for every declared parameter, so this
   # must list all of the point-4 hierarchical model's parameters (mu0,
-  # log_tau, log_phi0, log_omega, log_kappa, loc_d_raw, log_phi_d_raw), not
+  # log_tau, log_phi0, log_omega, log_kappa, loc_d_raw, log_phi_d_raw, and the
+  # empty covariate effects), not
   # just the ones this check varies. log_phi_d_raw is fixed at zero so each
   # phi_val is evaluated at phi_d[d] == phi0 for every dataset (no
   # between-study deviation), i.e. the population-mean surface.
@@ -2245,7 +2302,9 @@ pre_inference_checks <- function(datasets,
                  log_omega     = stan_data$log_omega_mean,
                  log_kappa     = log_kappa_init,
                  loc_d_raw     = loc_d_raw_init,
-                 log_phi_d_raw = log_phi_d_raw_init)
+                 log_phi_d_raw = log_phi_d_raw_init,
+                 beta_loc      = numeric(0),
+                 gamma_disp    = numeric(0))
     lp <- tryCatch({
       as.numeric(rstan::log_prob(lp_fit, rstan::unconstrain_pars(lp_fit, pars),
                                  adjust_transform = TRUE))
@@ -2992,6 +3051,7 @@ generate_scenario_library <- function(include_homogeneous = TRUE,
 #' @return A zero-argument function suitable for \code{rstan::sampling(init = ...)}.
 #' @export
 make_stan_init_fn <- function(stan_data) {
+  stan_data <- ensure_covariate_fields(stan_data)
   function() {
     list(
       mu0           = stan_data$mu0_mean,
@@ -3001,7 +3061,9 @@ make_stan_init_fn <- function(stan_data) {
       log_omega     = stan_data$log_omega_mean,
       log_kappa     = stan_data$log_kappa_mean,
       loc_d_raw     = rep(0.0, stan_data$n_datasets),
-      log_phi_d_raw = rep(0.0, stan_data$n_datasets)
+      log_phi_d_raw = rep(0.0, stan_data$n_datasets),
+      beta_loc      = as.array(rep(0.0, stan_data$n_cov_loc)),
+      gamma_disp    = as.array(rep(0.0, stan_data$n_cov_disp))
     )
   }
 }
@@ -3025,7 +3087,7 @@ fit_model <- function(sim_data, stan_model,
                       refresh = 0L,
                       control = list(adapt_delta = 0.95, max_treedepth = 12L),
                       ...) {
-  od <- sim_data$obs_data
+  od <- ensure_covariate_fields(sim_data$obs_data)
   rstan::sampling(
     stan_model,
     data    = od,
@@ -3081,6 +3143,7 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
     list(label = "production", chains = 4, iter = 12000, warmup = 2000, control = list(adapt_delta = 0.999, max_treedepth = 12))
   )
 
+  stan_data <- ensure_covariate_fields(stan_data)
   t_total0 <- Sys.time()
   result <- NULL
   best <- NULL   # best-so-far by (max_rhat, div_rate), in case no tier fully converges
@@ -4586,7 +4649,7 @@ generate_hierarchical_data_mixed <- function(n_datasets,
       loc_d = loc_d,
       phi_d = phi_d
     ),
-    obs_data = list(
+    obs_data = ensure_covariate_fields(list(
       n_datasets   = n_datasets,
       n_obs        = as.array(n_obs),
       summary_type = as.array(summary_type),
@@ -4645,6 +4708,6 @@ generate_hierarchical_data_mixed <- function(n_datasets,
       log_kappa_sd   = switch(dist_type,
         lognormal = 1.0, gamma = 1.0, weibull = 1.0,
         burr12    = 0.5, gengamma = 0.5)
-    )
+    ))
   )
 }

@@ -15,3 +15,16 @@ test_that("order-statistic ranks are identical and fractional in all Stan files"
                  info = basename(f))
   }
 })
+
+test_that("covariate terms are present in all Stan files", {
+  files <- list.files(system.file("stan", package = "ddsynth"), "\\.stan$", full.names = TRUE)
+  for (f in files) {
+    code <- paste(readLines(f), collapse = "\n")
+    has  <- function(x) grepl(x, code, fixed = TRUE)
+    expect_true(has("loc_d += X_loc * beta_loc;"), info = basename(f))
+    expect_true(has("beta_loc ~ normal(0, beta_loc_sd);"), info = basename(f))
+    shared <- grepl("shared_phi", f)
+    expect_equal(has("phi_d .* exp(X_disp * gamma_disp);"), !shared, info = basename(f))
+    expect_equal(has("gamma_disp ~ normal(0, gamma_disp_sd);"), !shared, info = basename(f))
+  }
+})

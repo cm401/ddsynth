@@ -521,6 +521,15 @@ data {
   // kappa will be sampled from its prior but does not enter the likelihood.
   real log_kappa_mean;
   real<lower=0> log_kappa_sd;
+
+  // Study-level covariates (zero columns switches them off); see
+  // POINT6_FORMAT_COVARIATE_PLAN.md. mu0 and phi0 refer to a study with X = 0.
+  int<lower=0> n_cov_loc;
+  matrix[n_datasets, n_cov_loc] X_loc;
+  real<lower=0> beta_loc_sd;
+  int<lower=0> n_cov_disp;
+  matrix[n_datasets, n_cov_disp] X_disp;
+  real<lower=0> gamma_disp_sd;
 }
 
 transformed data {
@@ -594,6 +603,8 @@ parameters {
   real log_kappa;                  // Log of 3rd distribution parameter (Burr XII k; GG Q), shared
   vector[n_datasets] loc_d_raw;    // Non-centered parameterization, location
   vector[n_datasets] log_phi_d_raw; // Non-centered parameterization, dispersion
+  vector[n_cov_loc] beta_loc;      // Covariate effects on location
+  vector[n_cov_disp] gamma_disp;   // Covariate effects on log dispersion
 }
 
 transformed parameters {
@@ -608,6 +619,8 @@ transformed parameters {
   // cannot separate a per-study kappa from a per-study phi; only the shared
   // component (kappa here) can be estimated per study without collapsing.
   vector<lower=0>[n_datasets] phi_d = exp(log_phi0 + omega * log_phi_d_raw);
+  if (n_cov_loc > 0) loc_d += X_loc * beta_loc;
+  if (n_cov_disp > 0) phi_d = phi_d .* exp(X_disp * gamma_disp);
 }
 
 model {
@@ -619,6 +632,8 @@ model {
   log_phi_d_raw ~ std_normal();
 
   loc_d_raw ~ std_normal();
+  beta_loc ~ normal(0, beta_loc_sd);
+  gamma_disp ~ normal(0, gamma_disp_sd);
 
   for (d in 1:n_datasets) {
     real loc = loc_d[d];

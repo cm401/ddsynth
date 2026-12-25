@@ -8,7 +8,9 @@ prepare_stan_data_from_datasets(
   datasets,
   dist_type = 1,
   use_custom_priors = 0,
-  custom_priors = list()
+  custom_priors = list(),
+  loc_covariates = NULL,
+  disp_covariates = NULL
 )
 }
 \arguments{
@@ -68,7 +70,14 @@ names: \code{mu0_sd}, \code{log_tau_mean}, \code{log_tau_sd}, \code{log_phi_mean
 are the prior for \code{log_phi0} (population-mean dispersion);
 \code{log_omega_mean}/\code{log_omega_sd} are the prior for \code{log_omega}, the
 between-study SD of log dispersion (per-study \code{phi_d} is hierarchical,
-not a shared scalar).}
+not a shared scalar). \code{beta_loc_sd} and \code{gamma_disp_sd} (default 0.5)
+are the prior SDs of the covariate effects.}
+
+\item{loc_covariates, disp_covariates}{Optional study-level covariates on
+location and on log dispersion, as a numeric vector or matrix with one
+row per dataset. \code{NULL} (default) fits the model without covariates.
+Dispersion covariates need per-study dispersion, so they are not
+available for gamma.}
 }
 \value{
 A named list suitable for passing to \code{\link[rstan:sampling]{rstan::sampling()}} as the
