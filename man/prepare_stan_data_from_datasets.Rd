@@ -81,9 +81,9 @@ available for gamma.}
 }
 \value{
 A named list suitable for passing to \code{\link[rstan:sampling]{rstan::sampling()}} as the
-\code{data} argument. The list always includes \code{freq_lower} and \code{freq_upper}
-fields (populated with zeros for non-type-5 datasets), as these are
-required by the Stan model regardless of which summary types are present.
+\code{data} argument. The list always includes \code{freq_lower}, \code{freq_upper},
+\code{event_lower} and \code{event_upper} (zeros where they do not apply), as these
+are required by the Stan model whichever summary types are present.
 }
 \description{
 Converts a list of dataset descriptors (each providing summary statistics

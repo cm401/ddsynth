@@ -80,3 +80,18 @@ test_that("fit_variant and format_rule are validated", {
                                       format_rule = "nonsense")
   )
 })
+
+test_that("simulation scripts refuse scenario controls they do not implement", {
+  row <- function(...) simulation_scenario_row("x", "g", "lognormal", 5, 20, 1.8, 0.4, 0.4, 1,
+                                               summary_props = c(p1 = 1), ...)
+  expect_true(.check_scenario_supported(row()))
+  expect_true(.check_scenario_supported(list(scenario_name = "old", dist_type = "gamma")))
+  expect_error(.check_scenario_supported(row(omega = 0.3)), "omega")
+  expect_error(.check_scenario_supported(row(fit_variant = "shared_phi")), "fit_variant")
+  expect_error(.check_scenario_supported(row(fit_dist = "gamma")), "fit_dist_type")
+  expect_error(.check_scenario_supported(row(round_order_stats = FALSE)), "round_order_stats")
+  expect_error(.check_scenario_supported(row(resolution = 0.5)), "resolution")
+  expect_error(.check_scenario_supported(row(trunc_time = 20)), "trunc_time")
+  expect_error(.check_scenario_supported(row(format_rule = "by_era")), "format_rule")
+  expect_error(.check_scenario_supported(row(n_reps = 10L)), "n_reps")
+})

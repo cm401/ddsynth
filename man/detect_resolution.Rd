@@ -51,10 +51,8 @@ since an integer is trivially consistent with every finer grid too (e.g.
 the meaningful one. \code{risky_vals} are trusted only for signals that a
 generic linear interpolation between two integers is unlikely to produce
 by chance: an hour-based grid (hourly, 2-hourly, 3-hourly) or a decimal
-precision of two or more places (a simple interpolation weight reproduces
-at most one non-trivial decimal digit from two integers, e.g. an eighth
-gives \code{x.125}, a genuine 3-decimal case, which is why the 2dp threshold is
-conservative rather than exact). Otherwise \code{risky_vals} are ignored and
+precision of two or more places, unless all values are multiples of a
+simple fraction (quartiles of whole-day data often end in .25 or .75). Otherwise \code{risky_vals} are ignored and
 the result defaults to a whole day. This means the function will
 sometimes underestimate a median+IQR dataset's true resolution (there is
 no min/max to anchor it), but underestimating resolution only means

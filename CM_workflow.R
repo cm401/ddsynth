@@ -20,6 +20,7 @@ sens_fig <- plot_simulation_study_sens_figure(summary_res)
 ggsave("results/simulation_study_sens_figure.pdf", sens_fig, width = 16, height = 17, units = "cm", device = cairo_pdf)
 
 
+if (!exists("all_results")) all_results <- readRDS("results/main_results.rds")  # several GB
 mw  <- readRDS("results/model_weights.rds")
 #fig <- plot_main_figure(all_results, model_weights = mw, show_title = FALSE)
 #ggsave("results/main_figure.pdf", fig, width = 18, height = 17, units = "cm")

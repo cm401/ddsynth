@@ -31,7 +31,7 @@
 # results/main_results.rds written once at the end - so a crash partway
 # through only loses fits that hadn't completed yet, not the whole run, and
 # re-running the script reuses any stored fit that succeeded and was made from
-# the same datasets. After editing a Stan file, use FORCE_RERUN.
+# the same datasets. Fits from an older Stan model are handled by OLD_MODEL_FITS.
 # =============================================================================
 
 # load_all() instead of library() so that unexported package objects
@@ -102,6 +102,12 @@ FORCE_RERUN <- c()
 # Refit tasks whose stored result is a failure or timeout. Set to FALSE to
 # keep known failures (e.g. to avoid repeating 90 minute timeouts).
 RETRY_FAILED <- TRUE
+
+# Stored fits made with a different version of the Stan files. "stop" ends the
+# run before fitting, "refit" replaces those fits and their cached checks, and
+# "keep" reuses them and lists them at the end.
+OLD_MODEL_FITS <- "stop"
+OLD_MODEL_FITS <- match.arg(OLD_MODEL_FITS, c("stop", "refit", "keep"))
 
 # Distribution fits to skip unconditionally, regardless of data.
 # Specified as a named list: pathogen key -> character vector of dist names.
@@ -307,6 +313,16 @@ SHARED_PHI_FAMILIES    <- c("gamma")
 # Identifies the Stan code behind each stored fit.
 .model_md5 <- unname(c(tools::md5sum(stan_file), tools::md5sum(stan_file_shared_phi)))
 
+.current_md5 <- if (OLD_MODEL_FITS == "refit") .model_md5 else NULL
+
+.stop_if_old_fits <- function(labels) {
+  if (OLD_MODEL_FITS != "stop" || length(labels) == 0) return(invisible())
+  stop(length(labels), " stored fit(s) came from a different version of the Stan model, e.g. ",
+       paste(utils::head(labels, 5), collapse = ", "), ". Set OLD_MODEL_FITS to \"refit\" to ",
+       "replace them or \"keep\" to reuse them. No fits were run or replaced.",
+       call. = FALSE)
+}
+
 .model_for_family <- function(dist_name) {
   if (dist_name %in% SHARED_PHI_FAMILIES) stan_model_shared_phi else stan_model
 }
@@ -358,6 +374,16 @@ if (length(FORCE_RERUN) > 0) {
   }
 }
 
+# Checked here too so that a run about to stop does not first repeat the checks
+.stop_if_old_fits(unlist(lapply(intersect(names(all_results), names(pathogen_registry)), function(p) {
+  lapply(names(all_results[[p]]), function(a) {
+    old <- vapply(all_results[[p]][[a]], function(r) {
+      !is.null(r$fit) && !isTRUE(r$model_md5 %in% .model_md5)
+    }, logical(1))
+    if (any(old)) paste(p, a, names(which(old)), sep = "/")
+  })
+})))
+
 
 # ── 8. Build the analysis table for every pathogen, and one global task list ─
 #
@@ -407,7 +433,8 @@ for (pathogen in names(pathogen_registry)) {
 
     prior <- all_results[[pathogen]][["filtered"]][[dist_name]]
     cached <- if (file.exists(checks_file)) .read_rds_safe(checks_file) else prior$checks
-    if (.checks_are_current(cached, datasets_full)) {
+    if (.checks_are_current(cached, datasets_full,
+                            if (OLD_MODEL_FITS != "keep") .model_md5[1])) {
       analyses[["filtered"]]$by_family[[dist_name]] <- list(datasets = cached$datasets, checks = cached)
       message("\n  Recovered filtered datasets for ", dist_name, " from cached checks.")
       if (!file.exists(checks_file)) .save_rds_atomic(cached, checks_file)
@@ -437,6 +464,7 @@ for (pathogen in names(pathogen_registry)) {
       analyses[["filtered"]]$by_family[[dist_name]] <- list(datasets = NULL, checks = NULL)
       next
     }
+    checks_res$model_md5 <- .model_md5[1]
     .save_rds_atomic(checks_res, checks_file)
     analyses[["filtered"]]$by_family[[dist_name]] <- list(datasets = checks_res$datasets, checks = checks_res)
     n_removed <- length(datasets_full) - length(checks_res$datasets)
@@ -468,9 +496,10 @@ for (pathogen in names(pathogen_registry)) {
     for (dist_name in names(DIST_CODES)) {
       stored <- all_results[[pathogen]][[label]][[dist_name]]
       if (!is.null(stored) &&
-          !.result_is_current(stored, .datasets_for(label, dist_name), RETRY_FAILED)) {
+          !.result_is_current(stored, .datasets_for(label, dist_name), RETRY_FAILED,
+                              .current_md5)) {
         message("  Discarding stored result for ", label, " / ", dist_name,
-                if (is.null(stored$error)) " (datasets changed)." else " (failed earlier).")
+                if (is.null(stored$error)) " (datasets or model changed)." else " (failed earlier).")
         all_results[[pathogen]][[label]][[dist_name]] <- NULL
       } else if (!is.null(stored$fit) && !isTRUE(stored$model_md5 %in% .model_md5)) {
         old_models <- c(old_models, paste(pathogen, label, dist_name, sep = "/"))
@@ -632,13 +661,15 @@ needs_fit <- logical(length(tasks))
 for (i in seq_along(tasks)) {
   task   <- tasks[[i]]
   result <- if (file.exists(task$output_file)) .read_rds_safe(task$output_file) else NULL
-  needs_fit[i] <- !.result_is_current(result, task$datasets, RETRY_FAILED)
+  needs_fit[i] <- !.result_is_current(result, task$datasets, RETRY_FAILED,
+                                       if (OLD_MODEL_FITS == "refit") task$model_md5)
   if (needs_fit[i]) next
   if (!identical(result$model_md5, task$model_md5)) old_models <- c(old_models, task$label)
   if (is.null(result$error)) result$checks <- task$checks
   all_results[[task$pathogen]][[task$analysis_label]][[task$dist_name]] <- result
 }
 rm(result)
+.stop_if_old_fits(old_models)
 to_fit <- tasks[needs_fit]
 
 # ── 10. Dispatch every remaining task ───────────────────────────────────────
@@ -668,6 +699,6 @@ if (length(checks_failed) > 0)
           paste(checks_failed, collapse = ", "))
 if (length(old_models) > 0)
   message("WARNING: ", length(old_models), " reused fit(s) came from a different version of the ",
-          "Stan model. Use FORCE_RERUN to refit them: ", paste(old_models, collapse = ", "))
+          "Stan model. Set OLD_MODEL_FITS to \"refit\" to replace them: ", paste(old_models, collapse = ", "))
 message("All done.  Results written to: ", OUTPUT_FILE)
 message(strrep("=", 70))

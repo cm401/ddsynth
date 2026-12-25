@@ -195,3 +195,13 @@ test_that("custom_priors overrides individual fields while leaving others at def
   expect_equal(sd$mu0_sd,        2.0)
   expect_equal(sd$log_phi_sd,    0.5)   # default unchanged
 })
+
+test_that("simple-fraction quartiles are not read as a fine resolution", {
+  expect_equal(detect_resolution(numeric(0), c(2.25, 1.25, 3.25)), 1)
+  expect_equal(detect_resolution(numeric(0), c(5.75, 4, 7)), 1)
+  expect_equal(detect_resolution(c(1, 9), 13 / 3), 1)
+  # still accepted: two-decimal, hourly and exact quarter-day values
+  expect_equal(detect_resolution(numeric(0), c(5.63, 4.12, 7.41)), 0.01)
+  expect_equal(detect_resolution(numeric(0), c(50, 41, 77) / 24), 1 / 24)
+  expect_equal(detect_resolution(c(1.25, 9)), 1 / 4)
+})

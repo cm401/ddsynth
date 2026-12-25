@@ -413,10 +413,8 @@ extract_quantiles <- function(cdf_summary, probs = c(0.5, 0.95), cdf_mat = NULL)
 #' the meaningful one. `risky_vals` are trusted only for signals that a
 #' generic linear interpolation between two integers is unlikely to produce
 #' by chance: an hour-based grid (hourly, 2-hourly, 3-hourly) or a decimal
-#' precision of two or more places (a simple interpolation weight reproduces
-#' at most one non-trivial decimal digit from two integers, e.g. an eighth
-#' gives `x.125`, a genuine 3-decimal case, which is why the 2dp threshold is
-#' conservative rather than exact). Otherwise `risky_vals` are ignored and
+#' precision of two or more places, unless all values are multiples of a
+#' simple fraction (quartiles of whole-day data often end in .25 or .75). Otherwise `risky_vals` are ignored and
 #' the result defaults to a whole day. This means the function will
 #' sometimes underestimate a median+IQR dataset's true resolution (there is
 #' no min/max to anchor it), but underestimating resolution only means
@@ -485,7 +483,9 @@ detect_resolution <- function(exact_vals, risky_vals = numeric(0), tol = 1e-6) {
     }
     hour_res <- if (!is.na(coarsest_den) && coarsest_den %in% c(8, 12, 24)) 1 / coarsest_den else NA_real_
     dec_res  <- decimal_precision(risky_vals)
-    if (!is.na(dec_res) && dec_res > 0.01) dec_res <- NA_real_  # 1dp: too easily a simple-fraction artifact
+    # 1dp, or all on a halves/thirds/quarters/sixths grid: too easily an
+    # interpolation artifact (e.g. a quartile of 1.25 from whole-day data)
+    if (!is.na(dec_res) && (dec_res > 0.01 || !is.na(coarsest_den))) dec_res <- NA_real_
     candidates <- c(hour_res, dec_res)
     candidates <- candidates[!is.na(candidates)]
     if (length(candidates) > 0) return(min(candidates))
@@ -627,9 +627,9 @@ dataset_format_group <- function(d) {
 #' the distribution-appropriate defaults above.
 #'
 #' @return A named list suitable for passing to [rstan::sampling()] as the
-#'   `data` argument. The list always includes `freq_lower` and `freq_upper`
-#'   fields (populated with zeros for non-type-5 datasets), as these are
-#'   required by the Stan model regardless of which summary types are present.
+#'   `data` argument. The list always includes `freq_lower`, `freq_upper`,
+#'   `event_lower` and `event_upper` (zeros where they do not apply), as these
+#'   are required by the Stan model whichever summary types are present.
 #'
 #' @note **Backward compatibility:** The Stan model requires `freq_lower`,
 #'   `freq_upper`, `event_lower`, and `event_upper` to be present in the data
@@ -1162,7 +1162,7 @@ ensure_covariate_fields <- function(stan_data) {
 #' @return The same list with `n_panels_joint1/2/3` guaranteed present.
 #' @export
 ensure_joint_panel_fields <- function(stan_data) {
-  if (!is.null(stan_data$n_panels_joint1)) return(stan_data)
+  if (all(paste0("n_panels_joint", 1:3) %in% names(stan_data))) return(stan_data)
   if (is.null(stan_data$n_panels_stat1)) {
     stop("stan_data has no n_panels_stat1; cannot derive joint panel counts.",
          call. = FALSE)
@@ -2577,6 +2577,31 @@ create_scenario <- function(scenario_name,
 
 
 
+# The current simulation drivers implement only the default scenario controls.
+# Stop on anything else, which would otherwise run as the default experiment.
+.check_scenario_supported <- function(sc) {
+  differs <- function(col, default) {
+    !is.null(sc[[col]]) && !(is.na(default) && is.na(sc[[col]])) && !identical(as.vector(sc[[col]]), default)
+  }
+  bad <- c(
+    if (!is.null(sc$fit_dist_type) && sc$fit_dist_type != sc$dist_type) "fit_dist_type",
+    Filter(function(col) !is.null(sc[[col]]) && sc[[col]] != 0,
+           c("omega", "mix_weight", "mix_loc_shift", "ipd_fraction",
+             paste0("summary_type_", 5:7, "_prop"))),
+    if (differs("fit_variant", "auto")) "fit_variant",
+    if (differs("round_order_stats", TRUE)) "round_order_stats",
+    if (!is.null(sc$resolution) && sc$resolution != 1) "resolution",
+    if (differs("trunc_time", NA_real_)) "trunc_time",
+    if (differs("format_rule", "independent")) "format_rule",
+    if (differs("n_reps", NA_integer_)) "n_reps"
+  )
+  if (length(bad)) {
+    stop("Scenario '", sc$scenario_name, "' uses controls this simulation script does not ",
+         "implement: ", paste(bad, collapse = ", "), ".", call. = FALSE)
+  }
+  invisible(TRUE)
+}
+
 #' Build one simulation-study scenario row
 #'
 #' The scenario schema for the point-2 simulation study. Every argument after
@@ -3262,8 +3287,10 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
 
 # Can a stored fit (or skip marker) be reused for these datasets? Failed fits
 # are only reusable when `retry_failed` is FALSE.
-.result_is_current <- function(result, datasets, retry_failed = TRUE) {
+.result_is_current <- function(result, datasets, retry_failed = TRUE, model_md5 = NULL) {
   if (is.null(result)) return(FALSE)
+  if (!is.null(model_md5) && !isTRUE(result$skipped) &&
+      !isTRUE(result$model_md5 %in% model_md5)) return(FALSE)
   if (!is.null(result$error)) {
     return(!retry_failed && (is.null(result$datasets) || identical(result$datasets, datasets)))
   }
@@ -3272,7 +3299,8 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
 
 # Do cached pre_inference_checks() results belong to these input datasets?
 # Results without a mom_consistency table come from a check that failed.
-.checks_are_current <- function(checks, datasets) {
+.checks_are_current <- function(checks, datasets, model_md5 = NULL) {
+  if (!is.null(model_md5) && !identical(checks$model_md5, model_md5)) return(FALSE)
   mom <- checks$mom_consistency
   if (is.null(mom) || !setequal(mom$dataset, names(datasets))) return(FALSE)
   if (!is.null(checks$input_datasets)) return(identical(checks$input_datasets, datasets))

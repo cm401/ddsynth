@@ -639,20 +639,22 @@ run_one_sim <- function(sc, sim_idx, stan_model, seed) {
 
 # Run all n_sim replicates for one scenario, saving incrementally.
 run_scenario <- function(sc, stan_model, n_sim, seed, results_dir, force_rerun) {
+  .check_scenario_supported(sc)
   out_file <- file.path(results_dir,
                         paste0(gsub("[^A-Za-z0-9_.-]", "_", sc$scenario_name), ".rds"))
   do_force <- isTRUE(force_rerun) ||
               (is.character(force_rerun) && sc$scenario_name %in% force_rerun)
 
   prev <- if (file.exists(out_file) && !do_force) readRDS(out_file) else tibble()
-  done <- if (nrow(prev) > 0) max(prev$sim) else 0L
+  todo <- setdiff(seq_len(n_sim), prev[["sim"]])
+  done <- n_sim - length(todo)
 
-  if (done >= n_sim) {
+  if (length(todo) == 0L) {
     cat(sprintf("  [skip]   %s  (%d/%d done)\n", sc$scenario_name, done, n_sim))
     return(invisible(NULL))
   }
   if (done > 0L) {
-    cat(sprintf("  [resume] %s from sim %d/%d\n", sc$scenario_name, done + 1L, n_sim))
+    cat(sprintf("  [resume] %s, %d of %d sims to run\n", sc$scenario_name, length(todo), n_sim))
   } else {
     cat(sprintf("  [start]  %s\n", sc$scenario_name))
     note <- if (!is.na(sc$scenario_feasibility_note))
@@ -666,7 +668,7 @@ run_scenario <- function(sc, stan_model, n_sim, seed, results_dir, force_rerun) 
 
   accum <- if (nrow(prev) > 0) list(prev) else list()
 
-  for (sim in (done + 1L):n_sim) {
+  for (sim in todo) {
     cat(sprintf("    sim %d/%d\n", sim, n_sim))
     row   <- run_one_sim(sc, sim, stan_model, seed)
     accum <- c(accum, list(row))
@@ -678,17 +680,16 @@ run_scenario <- function(sc, stan_model, n_sim, seed, results_dir, force_rerun) 
 
 # Merge all per-scenario files into a single tibble.
 #
-# Completeness rule: a scenario file is complete when it contains exactly
-# n_sim rows — one per replicate — where every row is accounted for by one of:
+# Completeness rule: a scenario file is complete when it contains every
+# replicate 1 to n_sim, where every row is accounted for by one of:
 #   (a) a fitted replicate  (MCMC ran; skipped_reason is NA, metrics are present)
 #   (b) an explicit skip    (skipped_reason is set by a heuristic; metrics are NA)
 #   (c) an error replicate  (all metrics NA, no skipped_reason; replicate was
 #                            attempted but the model threw an error)
 #
 # run_one_sim() always writes exactly one row per replicate regardless of
-# outcome, so nrow(d) == number of replicates attempted.  Using nrow() rather
-# than max(sim) guards against files that have a high max(sim) but missing
-# intermediate rows (e.g. from a mid-write corruption).
+# outcome. Checking the replicate numbers themselves catches missing or
+# repeated rows.
 #
 # A scenario where every replicate was skipped by a heuristic (all rows have
 # skipped_reason set) is treated as complete: 100/100 replicates are
@@ -699,11 +700,14 @@ collect_results <- function(results_dir, n_sim = N_SIM) {
     message("No result files found in ", results_dir)
     return(tibble())
   }
-  data_list <- purrr::map(files, readRDS)
+  data_list <- purrr::map(files, function(f) {
+    d <- readRDS(f)
+    d[!duplicated(d[["sim"]]), ]
+  })
   names(data_list) <- basename(files)
 
   # For each file, count accounted-for replicates: fitted + skipped + errored.
-  n_done <- purrr::map_int(data_list, function(d) as.integer(nrow(d)))
+  n_done <- purrr::map_int(data_list, function(d) sum(seq_len(n_sim) %in% d[["sim"]]))
 
   is_complete  <- n_done >= n_sim
   n_incomplete <- sum(!is_complete)

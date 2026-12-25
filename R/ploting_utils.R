@@ -1308,6 +1308,13 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
 .stacking_weights_safe <- function(loo_list, context = "") {
   if (length(loo_list) == 1L) return(setNames(1.0, names(loo_list)))
 
+  # Weights compare models observation by observation, so the counts must match
+  n_point <- vapply(loo_list, function(lo) nrow(lo$pointwise), integer(1))
+  if (length(unique(n_point)) > 1L) {
+    stop("Cannot weight models with different numbers of log_lik terms (",
+         paste(names(n_point), n_point, sep = " = ", collapse = ", "), ").", call. = FALSE)
+  }
+
   w <- tryCatch({
     lpd_point <- do.call(cbind, lapply(loo_list, function(lo) lo$pointwise[, "elpd_loo"]))
     ww <- as.numeric(loo::stacking_weights(lpd_point))

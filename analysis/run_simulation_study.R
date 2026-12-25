@@ -232,6 +232,7 @@ run_one_sim <- function(sc, sim_idx, stan_model, seed) {
 # Run all n_sim replicates for one scenario row, saving incrementally.
 # Returns invisibly; results are on disk at out_file.
 run_scenario <- function(sc, stan_model, n_sim, seed, results_dir, force_rerun) {
+  .check_scenario_supported(sc)
   out_file   <- file.path(results_dir,
                           paste0(gsub("[^A-Za-z0-9_.-]", "_", sc$scenario_name), ".rds"))
   do_force   <- isTRUE(force_rerun) ||
@@ -239,14 +240,15 @@ run_scenario <- function(sc, stan_model, n_sim, seed, results_dir, force_rerun) 
 
   # Determine which sims still need to run
   prev <- if (file.exists(out_file) && !do_force) readRDS(out_file) else tibble()
-  done <- if (nrow(prev) > 0) max(prev$sim) else 0L
+  todo <- setdiff(seq_len(n_sim), prev[["sim"]])
+  done <- n_sim - length(todo)
 
-  if (done >= n_sim) {
+  if (length(todo) == 0L) {
     cat(sprintf("  [skip]   %s  (%d/%d done)\n", sc$scenario_name, done, n_sim))
     return(invisible(NULL))
   }
   if (done > 0L) {
-    cat(sprintf("  [resume] %s from sim %d/%d\n", sc$scenario_name, done + 1L, n_sim))
+    cat(sprintf("  [resume] %s, %d of %d sims to run\n", sc$scenario_name, length(todo), n_sim))
   } else {
     cat(sprintf("  [start]  %s\n", sc$scenario_name))
     cat(sprintf("           dist=%s D=%d N=%.0f p=[%.2f %.2f %.2f %.2f] phi=%.2f kappa=%.2f\n",
@@ -258,7 +260,7 @@ run_scenario <- function(sc, stan_model, n_sim, seed, results_dir, force_rerun) 
 
   accum <- if (nrow(prev) > 0) list(prev) else list()
 
-  for (sim in (done + 1L):n_sim) {
+  for (sim in todo) {
     cat(sprintf("    sim %d/%d\n", sim, n_sim))
     row      <- run_one_sim(sc, sim, stan_model, seed)
     accum    <- c(accum, list(row))
@@ -279,12 +281,13 @@ collect_results <- function(results_dir, n_sim = N_SIM) {
   }
 
   # Read every file once, then partition into complete / incomplete.
-  data_list <- purrr::map(files, readRDS)
+  data_list <- purrr::map(files, function(f) {
+    d <- readRDS(f)
+    d[!duplicated(d[["sim"]]), ]
+  })
   names(data_list) <- basename(files)
 
-  n_done <- purrr::map_int(data_list, function(d) {
-    if ("sim" %in% names(d) && nrow(d) > 0L) max(d$sim, na.rm = TRUE) else nrow(d)
-  })
+  n_done <- purrr::map_int(data_list, function(d) sum(seq_len(n_sim) %in% d[["sim"]]))
 
   is_complete    <- n_done >= n_sim
   n_complete     <- sum(is_complete)

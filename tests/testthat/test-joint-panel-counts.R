@@ -52,6 +52,12 @@ test_that("ensure_joint_panel_fields() upgrades an older stan_data", {
                c(9L, 9L))
 })
 
+test_that("ensure_joint_panel_fields() completes a partly filled stan_data", {
+  sd_part <- list(n_panels_stat1 = 3L, n_panels_stat2 = 3L, n_panels_stat3 = 3L,
+                  n_panels_joint1 = as.array(3L))
+  expect_true(all(paste0("n_panels_joint", 1:3) %in% names(ensure_joint_panel_fields(sd_part))))
+})
+
 test_that("ensure_joint_panel_fields() errors informatively without stat panels", {
   expect_error(ddsynth:::ensure_joint_panel_fields(list(n_datasets = 1L)),
                regexp = "n_panels_stat1")

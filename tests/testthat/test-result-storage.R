@@ -30,6 +30,17 @@ test_that("stored results are reused only for the same data and without errors",
   expect_false(.result_is_current(list(error = "x", datasets = ds), changed, retry_failed = FALSE))
 })
 
+test_that("stored results and checks can be tied to the Stan model version", {
+  ok <- list(fit = 1, datasets = ds, model_md5 = "new")
+  expect_true(.result_is_current(ok, ds, model_md5 = c("new", "other")))
+  expect_false(.result_is_current(ok, ds, model_md5 = "newer"))
+  expect_false(.result_is_current(list(fit = 1, datasets = ds), ds, model_md5 = "new"))
+  expect_true(.result_is_current(list(skipped = TRUE, datasets = ds), ds, model_md5 = "new"))
+  chk <- list(mom_consistency = data.frame(dataset = c("a", "b")), datasets = ds)
+  expect_false(.checks_are_current(chk, ds, model_md5 = "new"))
+  expect_true(.checks_are_current(c(chk, model_md5 = "new"), ds, model_md5 = "new"))
+})
+
 test_that("cached checks are tied to the datasets they were computed from", {
   chk <- list(mom_consistency = data.frame(dataset = c("a", "b")), datasets = ds["a"])
   changed <- ds; changed$a$median <- 6

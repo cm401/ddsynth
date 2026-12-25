@@ -192,11 +192,10 @@ functions {
   // clamped just above 0 since delays are non-negative (only relevant for
   // the smallest of the three statistics, e.g. the reported min).
   //
-  // Loses accuracy (~9% error in a case checked in the code review) when two
-  // of the three reported statistics are within `resolution` of each other,
-  // since joint_3_order_stat_logpdf's ordering constraint (x1<x2<x3) puts a
-  // hard zero inside the integration box. Known limitation of this secondary
-  // sensitivity model; see REVISION_TODO.md.
+  // When two of the three statistics are within `resolution` of each other,
+  // the ordering constraint (x1<x2<x3) puts a hard zero inside the box. The
+  // error is below 0.01 log units at plausible parameter values for the
+  // corpus datasets concerned; see POINT1_LIKELIHOOD_MATHS.md Part B.
   // Composite Gauss-Legendre over the 3D rounding box, np_j panels x 7 nodes
   // per dimension.
   //
