@@ -53,23 +53,24 @@ check_scalar <- function(x, arg = deparse(substitute(x))) {
 #'   applicable) is used directly for all `L` draws (i.e. no between-study
 #'   sampling) for consistency with the Stan generated quantities block — see
 #'   [prepare_stan_data_from_datasets()] for details.
+#' @param x_new,x_new_disp Covariate values of the new study, for models fitted
+#'   with `loc_covariates` or `disp_covariates`. One value per covariate, or a
+#'   single value used for all. The default `0` gives the reference group.
+#'   `x_new_disp` defaults to `x_new`. Calls that differ only in these values
+#'   use the same posterior draws when run from the same random seed.
 #'
-#' @return A data frame with columns `x`, `median`, `mean`, `low`, `high`, and
-#'   `model`.
+#' @return A list with `summary`, a data frame with columns `x`, `median`,
+#'   `mean`, `low`, `high` and `model`, and `cdf_mat`, the CDF of each
+#'   posterior draw (rows) at each `x_seq` value (columns).
 #' @export
 compute_predictive_cdf <- function(fit, dist_name, x_seq = seq(0, 30, length.out = 500),
-                                   n_draws = 500, L = 2000) {
+                                   n_draws = 500, L = 2000,
+                                   x_new = 0, x_new_disp = NULL) {
 
   # Extract posterior samples
   sims <- rstan::extract(fit)
 
-  # Determine number of datasets from the study-level location parameter
-  n_datasets <- dim(sims$loc_d)[2]
-
-  # Models with a per-study dispersion hierarchy (point 4) have phi0/omega/
-  # phi_d instead of a single shared phi (gamma, and burr falling back to its
-  # shared-phi model, keep the latter - see burr_phid_reliable()).
-  has_hier_phi <- !is.null(sims$phi0)
+  x_new <- .check_x_new(sims, x_new, x_new_disp)
 
   # Sample from posterior
   n_post <- length(sims$mu0)
@@ -80,40 +81,11 @@ compute_predictive_cdf <- function(fit, dist_name, x_seq = seq(0, 30, length.out
 
   for (i in seq_along(draws_idx)) {
     idx <- draws_idx[i]
-    mu0   <- sims$mu0[idx]
-    tau   <- sims$tau[idx]
     kappa <- sims$kappa[idx]
 
-    # Integrate over L study-level locations.
-    # When n_datasets < 5, mu0 is confounded with tau * loc_d_raw and is not
-    # directly identified by the data — only their sum (loc_d) is. Using mu0
-    # therefore produces overly wide predictive intervals. Instead we use
-    # mean(loc_d_draw), the mean of the study-level location estimates, which
-    # is the quantity the data actually constrains. This is consistent with
-    # the Stan generated quantities block.
-    #   n_datasets == 1 : mean(loc_d) == loc_d[1], tightly identified
-    #   n_datasets 2-4  : sample mean of study-level estimates
-    if (n_datasets < 5) {
-      loc_d_draw <- sims$loc_d[idx, ]
-      locs <- rep(mean(loc_d_draw), L)
-    } else {
-      locs <- rnorm(L, mean = mu0, sd = tau)
-    }
-
-    # Same n<5/n>=5 logic for dispersion, mirroring locs above: with a
-    # per-study dispersion hierarchy, marginalizing over the omega-implied
-    # LogNormal(log_phi0, omega) predictive distribution when n_datasets < 5
-    # would inflate p95 based on a poorly-identified omega rather than real
-    # heterogeneity - the same reasoning that motivates the mean(loc_d)
-    # fallback above. Models without the hierarchy (has_hier_phi == FALSE)
-    # keep a single shared phi, unchanged from before.
-    if (!has_hier_phi) {
-      phis <- rep(sims$phi[idx], L)
-    } else if (n_datasets < 5) {
-      phis <- rep(mean(sims$phi_d[idx, ]), L)
-    } else {
-      phis <- rlnorm(L, meanlog = sims$log_phi0[idx], sdlog = sims$omega[idx])
-    }
+    study <- .new_study_params(sims, idx, L, x_new)
+    locs  <- study$loc
+    phis  <- study$phi
 
     # Compute CDF for each location and average
     cdf_l <- matrix(NA, nrow = L, ncol = length(x_seq))
@@ -179,6 +151,64 @@ compute_predictive_cdf <- function(fit, dist_name, x_seq = seq(0, 30, length.out
   list(summary = summary_df, cdf_mat = cdf_mat)
 }
 
+# Covariate values for a new study, checked against the covariates in the fit.
+.check_x_new <- function(sims, x_new, x_new_disp = NULL) {
+  n_loc  <- if (length(sims$beta_loc)   == 0) 0L else ncol(sims$beta_loc)
+  n_disp <- if (length(sims$gamma_disp) == 0) 0L else ncol(sims$gamma_disp)
+  expand <- function(x, n, arg) {
+    if (!is.numeric(x) || !all(is.finite(x))) {
+      stop("'", arg, "' must be numeric with no missing values.", call. = FALSE)
+    }
+    if (n == 0L && any(x != 0)) {
+      stop("'", arg, "' was given, but the model has no matching covariate.", call. = FALSE)
+    }
+    if (n > 0L && !length(x) %in% c(1L, n)) {
+      stop("'", arg, "' must have length 1 or ", n, ".", call. = FALSE)
+    }
+    rep_len(x, n)
+  }
+  # x_new alone is meant for whichever covariates the model has
+  loc <- if (n_loc == 0L && n_disp > 0L && is.null(x_new_disp)) numeric(0) else
+    expand(x_new, n_loc, "x_new")
+  disp <- if (!is.null(x_new_disp)) expand(x_new_disp, n_disp, "x_new_disp") else
+    if (n_disp == 0L) numeric(0) else expand(x_new, n_disp, "x_new")
+  list(loc = loc, disp = disp)
+}
+
+# L study-level (loc, phi) pairs for a new study, from posterior draw idx.
+#
+# With n_datasets >= 5 they are drawn from the between-study distributions.
+# With fewer, mu0 and phi0 are confounded with the study effects and tau and
+# omega are prior-dominated, so the mean over the fitted studies is used
+# instead, as in the Stan generated quantities block. Covariate effects are
+# taken out of that mean before the new study's are added.
+.new_study_params <- function(sims, idx, L, x_new) {
+  few <- dim(sims$loc_d)[2] < 5
+  has_loc  <- length(x_new$loc) > 0
+  has_disp <- length(x_new$disp) > 0
+
+  if (few) {
+    loc_d <- if (has_loc) sims$mu0[idx] + sims$tau[idx] * sims$loc_d_raw[idx, ] else sims$loc_d[idx, ]
+    loc   <- rep(mean(loc_d), L)
+  } else {
+    loc <- rnorm(L, mean = sims$mu0[idx], sd = sims$tau[idx])
+  }
+
+  if (is.null(sims$phi0)) {   # one phi shared by all studies
+    phi <- rep(sims$phi[idx], L)
+  } else if (few) {
+    phi_d <- if (has_disp) exp(sims$log_phi0[idx] + sims$omega[idx] * sims$log_phi_d_raw[idx, ]) else
+      sims$phi_d[idx, ]
+    phi   <- rep(mean(phi_d), L)
+  } else {
+    phi <- rlnorm(L, meanlog = sims$log_phi0[idx], sdlog = sims$omega[idx])
+  }
+
+  if (has_loc)  loc <- loc + sum(x_new$loc * sims$beta_loc[idx, ])
+  if (has_disp) phi <- phi * exp(sum(x_new$disp * sims$gamma_disp[idx, ]))
+  list(loc = loc, phi = phi)
+}
+
 # --------------------------
 # Exceedance probability (Reviewer 2, point 12)
 # --------------------------
@@ -203,19 +233,21 @@ compute_predictive_cdf <- function(fit, dist_name, x_seq = seq(0, 30, length.out
 #'   `c(14, 21)`, two commonly-referenced quarantine windows - the
 #'   manuscript itself does not specify a threshold; pick whatever is
 #'   policy-relevant for the intended use).
-#' @param n_draws,L As in [compute_predictive_cdf()].
+#' @param n_draws,L,x_new,x_new_disp As in [compute_predictive_cdf()].
 #'
 #' @return A data frame, one row per threshold: `threshold`, `mean` (point
 #'   estimate), `low`/`high` (95% credible interval).
 #' @export
 compute_exceedance_probability <- function(fit, dist_name, thresholds = c(14, 21),
-                                            n_draws = 500, L = 2000) {
+                                            n_draws = 500, L = 2000,
+                                            x_new = 0, x_new_disp = NULL) {
   # Thresholds are folded into x_seq as exact grid points (not approximated)
   # so 1 - CDF(threshold) never needs interpolation, just a column lookup.
   x_max <- max(thresholds) * 1.1
   x_seq <- sort(unique(c(seq(0, x_max, length.out = 500), thresholds)))
 
-  res <- compute_predictive_cdf(fit, dist_name, x_seq = x_seq, n_draws = n_draws, L = L)
+  res <- compute_predictive_cdf(fit, dist_name, x_seq = x_seq, n_draws = n_draws, L = L,
+                                x_new = x_new, x_new_disp = x_new_disp)
 
   rows <- lapply(thresholds, function(t) {
     col <- which.min(abs(res$summary$x - t))

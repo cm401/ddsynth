@@ -1,0 +1,62 @@
+# Tests for predictions at given covariate values. `sims` mimics the output of
+# rstan::extract() for a hierarchical fit.
+
+make_sims <- function(D, n_loc = 1, n_disp = 1, n = 6) {
+  set.seed(1)
+  s <- list(mu0 = rnorm(n, 1.8, 0.1), tau = runif(n, 0.2, 0.4), log_phi0 = rnorm(n, -1, 0.1),
+            omega = runif(n, 0.1, 0.3), kappa = rep(1, n),
+            loc_d_raw = matrix(rnorm(n * D), n), log_phi_d_raw = matrix(rnorm(n * D), n),
+            beta_loc = matrix(rnorm(n * n_loc, 0.5, 0.1), n, n_loc),
+            gamma_disp = matrix(rnorm(n * n_disp, 0.3, 0.1), n, n_disp))
+  s$phi0 <- exp(s$log_phi0)
+  X <- rep(0:1, length.out = D)
+  s$loc_d <- s$mu0 + s$tau * s$loc_d_raw
+  s$phi_d <- exp(s$log_phi0 + s$omega * s$log_phi_d_raw)
+  if (n_loc  == 1) s$loc_d <- s$loc_d + s$beta_loc[, 1] %o% X
+  if (n_disp == 1) s$phi_d <- s$phi_d * exp(s$gamma_disp[, 1] %o% X)
+  s
+}
+params <- function(s, x, ..., idx = 2, L = 50) {
+  set.seed(9)
+  .new_study_params(s, idx, L, .check_x_new(s, x, ...))
+}
+
+test_that("covariates shift location and scale dispersion on the same draws", {
+  for (D in c(4, 8)) {
+    s <- make_sims(D)
+    p0 <- params(s, 0); p1 <- params(s, 1)
+    expect_equal(p1$loc - p0$loc, rep(s$beta_loc[2, 1], 50))
+    expect_equal(p1$phi / p0$phi, rep(exp(s$gamma_disp[2, 1]), 50))
+  }
+})
+
+test_that("with few studies the fitted covariate effects are removed first", {
+  s <- make_sims(4)
+  p0 <- params(s, 0)
+  expect_equal(p0$loc[1], mean(s$loc_d[2, ] - s$beta_loc[2, 1] * c(0, 1, 0, 1)))
+  expect_equal(p0$phi[1], mean(s$phi_d[2, ] / exp(s$gamma_disp[2, 1] * c(0, 1, 0, 1))))
+})
+
+test_that("x_new_disp can differ from x_new", {
+  s <- make_sims(8)
+  p <- params(s, 1, x_new_disp = 0)
+  expect_equal(p$loc, params(s, 1)$loc)
+  expect_equal(p$phi, params(s, 0)$phi)
+})
+
+test_that("models with a covariate on one parameter only accept x_new", {
+  loc_only <- make_sims(8, n_disp = 0)
+  expect_equal(params(loc_only, 1)$phi, params(loc_only, 0)$phi)
+  disp_only <- make_sims(8, n_loc = 0)
+  expect_equal(params(disp_only, 1)$loc, params(disp_only, 0)$loc)
+  expect_false(isTRUE(all.equal(params(disp_only, 1)$phi, params(disp_only, 0)$phi)))
+})
+
+test_that("x_new is checked against the model", {
+  none <- make_sims(8, n_loc = 0, n_disp = 0)
+  expect_length(.check_x_new(none, 0)$loc, 0)
+  expect_error(.check_x_new(none, 1), "no matching covariate")
+  expect_error(.check_x_new(make_sims(8, n_disp = 0), 1, x_new_disp = 1), "no matching covariate")
+  expect_error(.check_x_new(make_sims(8, n_loc = 2), c(1, 0, 1)), "length 1 or 2")
+  expect_error(.check_x_new(make_sims(8), NA_real_), "missing values")
+})

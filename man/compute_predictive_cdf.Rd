@@ -9,7 +9,9 @@ compute_predictive_cdf(
   dist_name,
   x_seq = seq(0, 30, length.out = 500),
   n_draws = 500,
-  L = 2000
+  L = 2000,
+  x_new = 0,
+  x_new_disp = NULL
 )
 }
 \arguments{
@@ -30,10 +32,17 @@ dispersion hierarchy, dispersions) to integrate over per draw (default:
 applicable) is used directly for all \code{L} draws (i.e. no between-study
 sampling) for consistency with the Stan generated quantities block — see
 \code{\link[=prepare_stan_data_from_datasets]{prepare_stan_data_from_datasets()}} for details.}
+
+\item{x_new, x_new_disp}{Covariate values of the new study, for models fitted
+with \code{loc_covariates} or \code{disp_covariates}. One value per covariate, or a
+single value used for all. The default \code{0} gives the reference group.
+\code{x_new_disp} defaults to \code{x_new}. Calls that differ only in these values
+use the same posterior draws when run from the same random seed.}
 }
 \value{
-A data frame with columns \code{x}, \code{median}, \code{mean}, \code{low}, \code{high}, and
-\code{model}.
+A list with \code{summary}, a data frame with columns \code{x}, \code{median},
+\code{mean}, \code{low}, \code{high} and \code{model}, and \code{cdf_mat}, the CDF of each
+posterior draw (rows) at each \code{x_seq} value (columns).
 }
 \description{
 Integrates over posterior draws and between-study random effects to produce

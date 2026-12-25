@@ -9,7 +9,9 @@ compute_exceedance_probability(
   dist_name,
   thresholds = c(14, 21),
   n_draws = 500,
-  L = 2000
+  L = 2000,
+  x_new = 0,
+  x_new_disp = NULL
 )
 }
 \arguments{
@@ -22,7 +24,7 @@ compute_exceedance_probability(
 manuscript itself does not specify a threshold; pick whatever is
 policy-relevant for the intended use).}
 
-\item{n_draws, L}{As in \code{\link[=compute_predictive_cdf]{compute_predictive_cdf()}}.}
+\item{n_draws, L, x_new, x_new_disp}{As in \code{\link[=compute_predictive_cdf]{compute_predictive_cdf()}}.}
 }
 \value{
 A data frame, one row per threshold: \code{threshold}, \code{mean} (point
