@@ -49,6 +49,7 @@ reference:
       - compile_stan_model
       - merge_parallel_fit_results
       - detect_resolution
+      - dataset_format_group
       - ensure_joint_panel_fields
       - burr_phid_reliable
       - starts_with("gamma_")

@@ -495,6 +495,51 @@ detect_resolution <- function(exact_vals, risky_vals = numeric(0), tol = 1e-6) {
 }
 
 
+#' Classify a dataset as individual-level or summary data
+#'
+#' Returns `"I"` for individual-level data (frequency, interval-censored and
+#' line-list tables) and `"S"` for reduced summaries (order statistics,
+#' mean + SD and group ranges). The group depends on the fields and rows
+#' present, and a `format_group` field in the dataset overrides it.
+#'
+#' @param d A single dataset descriptor, as passed in the list given to
+#'   [prepare_stan_data_from_datasets()].
+#' @return `"I"` or `"S"`.
+#' @export
+dataset_format_group <- function(d) {
+  if (!is.list(d)) stop("'d' must be a single dataset (a list).", call. = FALSE)
+  has <- function(...) all(c(...) %in% names(d)[!vapply(d, is.null, logical(1))])
+
+  if (has("format_group")) {
+    g <- d[["format_group"]]
+    if (!is.character(g) || length(g) != 1L || !g %in% c("I", "S")) {
+      stop("'format_group' must be \"I\" or \"S\".", call. = FALSE)
+    }
+    return(g)
+  }
+
+  # Summaries first, matching the order in prepare_stan_data_from_datasets()
+  if (has("median", "min", "max") || has("median", "Q1", "Q3") || has("mean", "sd")) return("S")
+  if (has("freq_value", "freq_count")) return("I")
+  if (has("freq_lower", "freq_upper", "freq_count")) {
+    return(if (.is_group_range(d[["freq_lower"]], d[["freq_upper"]], d[["freq_count"]])) "S" else "I")
+  }
+  if (has("expo_lower", "expo_upper", "event_lower", "event_upper", "freq_count")) return("I")
+  if (has("min", "max")) return("S")  # range with no median
+
+  stop("Dataset has no recognised summary format.", call. = FALSE)
+}
+
+# TRUE when interval rows are the reported ranges of whole groups. That means
+# one or two rows of at least 3 people, overlapping if two (bins do not overlap).
+.is_group_range <- function(lower, upper, count) {
+  keep <- count > 0
+  lower <- lower[keep]; upper <- upper[keep]; count <- count[keep]
+  if (!length(count) %in% 1:2 || any(count < 3) || any(lower == upper)) return(FALSE)
+  length(count) == 1L || max(lower) < min(upper)
+}
+
+
 #' Prepare Stan data from a list of dataset summaries
 #'
 #' Converts a list of dataset descriptors (each providing summary statistics
