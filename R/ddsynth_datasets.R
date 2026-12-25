@@ -25,30 +25,64 @@
 # 
 
 
+# Line-list fields for cases exposed on whole days `first` to `last` and falling
+# ill on day `onset`. A window of several days runs from the start of its first
+# day to the end of its last, and no exposure can follow onset. Single days stay
+# points, which the likelihood treats as rounded.
+.exposure_days <- function(first, last, onset, freq_count = rep(1L, length(first))) {
+  several <- last > first
+  list(expo_lower  = ifelse(several, first - 0.5, first),
+       expo_upper  = ifelse(several, pmin(last + 0.5, onset), last),
+       event_lower = onset,
+       event_upper = onset,
+       freq_count  = freq_count)
+}
+
+
 # Nipah -------------------------------------------------------------------
 
-# Underlying data based on PERG Nipah Systematic Review (currently available as a pre-print), 
-# https://doi.org/10.64898/2026.03.19.26348815
+# One dataset per outbreak or cluster of transmission, so that no patient is
+# counted twice across papers. Starting point is the PERG Nipah Systematic Review
+# (currently available as a pre-print), https://doi.org/10.64898/2026.03.19.26348815
+# Malaysia is in datasets_sensitivity.
 
 datasets_Nipah <- list(
-  d1  = list(median = 10.0, min =  9.0, max = 12.0, n =  4, subgroup = 'Bangladesh', country = 'Bangladesh',  source = "Rahman (2012), doi: 10.1089/vbz.2011.0656"),
-  d2  = list(median =  4.0, min =  2.0, max =  7.0, n =  6, subgroup = 'Bangladesh', country = 'Bangladesh',  source = "Rahman (2012), doi: 10.1089/vbz.2011.0656"),
-  d3  = list(median =  9.0, min =  6.0, max = 14.0, n = 11, subgroup = 'Bangladesh', country = 'Bangladesh',  source = "Nikolay (2019), doi: 10.1056/NEJMoa1805376"),
-  d4  = list(median =  9.5, min =  4.0, max = 14.0, n = 22, country = 'India',       source = "Pallivalappil (2020), doi: 10.4103/jgid.jgid_4_19"),
-  d5  = list(median =  8.0, min =  3.0, max = 20.0, n = 15, country = 'Philippines', source = "Ching (2015), doi: 10.3201/eid2102.141433"),
-  d6  = list(median =  9.0, min =  6.0, max = 11.0, n = 14, subgroup = 'Bangladesh', country = 'Bangladesh',  source = "Luby (2009), doi: 10.3201/eid1508.081237"),
-  d7  = list(median = 10.0, min =  8.0, max = 15.0, n = 11, country = 'India',       source = "Chandni (2019), doi: 10.1093/cid/ciz789"),
-  d8  = list(median =  9.0, min =  6.0, max = 11.0, n = 11, subgroup = 'Bangladesh', country = 'Bangladesh',  source = "Hossain (2008), doi: 10.1086/529147"),
-  d9  = list(median =  9.0, Q1  =  8.0, Q3  = 11.0, n = 82, subgroup = 'Bangladesh', country = 'Bangladesh',  source = "Nikolay (2019), doi: 10.1056/NEJMoa1805376"),
-  d10 = list(mean   =  9.3, sd  =  1.9,             n = 18, country = 'India',       source = "Thomas (2019), doi: 10.4103/ijcm.IJCM_198_19"),
-  d11 = list(
-    # n defaults to sum(freq_count) = 11
-    freq_value = c(6, 7, 8, 9, 11, 12, 14),
-    freq_count = c(1, 1, 3, 2,  1,  2,  1),
-    country = 'Bangladesh',
-    subgroup = 'Bangladesh',
-    source     = "Nikolay (2019), doi: 10.1056/NEJMoa1805376"
-  )
+  d1 = list(median = 10.0, min =  9.0, max = 12.0, n =  4, subgroup = 'Bangladesh', country = 'Bangladesh',  source = "Rahman (2012), doi: 10.1089/vbz.2011.0656"),
+  d2 = list(median =  4.0, min =  2.0, max =  7.0, n =  6, subgroup = 'Bangladesh', country = 'Bangladesh',  source = "Rahman (2012), doi: 10.1089/vbz.2011.0656"),
+  d3 = list(        # Kerala 2018
+    freq_value = c(6, 7, 8, 9, 10, 11, 12, 13, 14),
+    freq_count = c(2, 2, 3, 4,  1,  6,  1,  1,  2),
+    country = 'India',
+    source  = "Pallivalappil (2020), doi: 10.4103/jgid.jgid_4_19"
+  ),
+  d4 = list(median =  8.0, min =  3.0, max = 20.0, n = 15, country = 'Philippines', source = "Ching (2015), doi: 10.3201/eid2102.141433"),
+  # Person-to-person transmission, days since onset in the infector (Figure S1).
+  # Two cases with gaps between their exposure days are given one window.
+  d5 = c(.exposure_days(        # 2004 outbreak, infectors 1 to 5
+      first = c( 1,  7,  1,  1,  1,  1,  1,  1,  1,  1,  1,  2,  6,  6,  6,  6,  4,  4,  4,  6),
+      last  = c(10,  8,  6,  6,  6,  6,  6,  6,  6,  6,  6,  6,  6,  6,  6,  6,  4,  5,  5,  7),
+      onset = c(15, 14, 11, 13, 13, 14, 14, 14, 14, 14, 15,  8, 12, 13, 14, 17, 13, 14, 14, 16)),
+    list(country = 'Bangladesh', subgroup = 'Bangladesh', source = "Nikolay (2019), doi: 10.1056/NEJMoa1805376")),
+  d6 = c(.exposure_days(        # 2007 to 2014, infectors 6 to 19
+      first = c( 1,  1,  2,  2,  5,  5,  1,  2,  2,  5,  5,  1,  2,  5,  5,  1,  5,  1,  1,  1,
+                 1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  3,  1,  1),
+      last  = c( 6,  6,  3,  6,  6,  5,  5,  6,  6,  6,  6,  5,  5,  5,  5,  5,  5,  7,  7,  7,
+                 6,  9,  6,  7,  5,  7,  1,  5,  4,  2,  4,  4,  1),
+      onset = c(16, 15, 14, 19, 16, 14, 14, 15, 16, 15, 14, 16,  7, 13, 13,  8, 17,  9, 11, 11,
+                15, 10, 14, 10, 11, 15, 15, 13, 16, 13, 16, 16, 13)),
+    list(country = 'Bangladesh', subgroup = 'Bangladesh', source = "Nikolay (2019), doi: 10.1056/NEJMoa1805376")),
+  d7 = list(        # Nadia 2007
+    freq_value = c(12, 14),
+    freq_count = c( 2,  2),
+    country = 'India',
+    source  = "Arankalle (2011), doi: 10.3201/eid1705.100968"
+  ),
+  d8 = c(.exposure_days(        # Siliguri 2001, days since 31 December 2000 (Figure 2)
+      first = c(14, 22, 20, 20, 20, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34),
+      last  = c(32, 23, 24, 24, 24, 35, 35, 38, 38, 38, 38, 38, 38, 38, 38, 38),
+      onset = c(32, 31, 31, 32, 33, 45, 46, 43, 45, 46, 47, 48, 49, 50, 51, 54),
+      freq_count = c( 1,  2,  1,  4,  1,  1,  1,  1,  4,  8,  5,  3,  1,  6,  2,  1)),
+    list(country = 'India', source = "Harit (2006), Indian J Med Res 123:553-560, PMID: 16783047"))
 )
 
 
@@ -1468,5 +1502,29 @@ datasets_Smallpox <- list(
     freq_count = c( 1,  2,  4,  3, 10,  7,  6,  5,  1,  2),
     country = "Mixed",
     source = "Downie (1972), World Health Organization, Geneva, WHO/SE/72.3"
+  )
+)
+
+
+# Sensitivity-only datasets -----------------------------------------------
+
+# Usable data that do not measure the same quantity as the main corpus, by
+# pathogen. They are never part of the headline, only of the `with_sensitivity`
+# analysis. `sensitivity` holds one or more names from .SENSITIVITY_REASONS and
+# `note` the evidence. Keep them out of the pathogen's own list.
+
+.SENSITIVITY_REASONS <- c(
+  last_exposure   = "delay measured from the last exposure, not from infection",
+  strain          = "strain or route of exposure differs from the main corpus",
+  modelled        = "values come from a fitted model, not from observed cases",
+  case_definition = "infection with the pathogen is not established"
+)
+
+datasets_sensitivity <- list(
+  Nipah = list(
+    s1 = list(mean = 10.0, sd = 8.7, n = 49, country = 'Malaysia',
+              sensitivity = c('last_exposure', 'strain'),
+              note = "Time from last contact with pigs in cases who left the farm before onset; range 1 to 32 days",
+              source = "Chong (2002), doi: 10.1017/s0317167100001785")
   )
 )

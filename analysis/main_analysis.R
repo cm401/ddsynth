@@ -9,7 +9,9 @@
 #       those that no family's pre_inference_checks() flagged
 #   (c) "filtered_by_family", a sensitivity analysis: each family fitted to its
 #       own filtered list, only where that differs from (b)
-#   (d) Any subgroup analyses defined in `subgroup_config` below
+#   (d) "with_sensitivity", a sensitivity analysis: (b) plus the pathogen's
+#       entries in datasets_sensitivity, only where it has any
+#   (e) Any subgroup analyses defined in `subgroup_config` below
 #
 # Each of these is fitted with up to five parametric distributions (log-normal,
 # gamma, Weibull, Burr, Generalised Gamma), giving 8+ fits per pathogen.
@@ -89,9 +91,11 @@ TASK_TIMEOUT_SECS <- 90 * 60
 
 # Per-dataset ceiling for pre_inference_checks()'s Check 5 LOO fits (a much
 # smaller, fixed-settings single-dataset fit, not a full escalation-ladder
-# corpus fit) - measured normal cost is ~4-5s/dataset, so 2 min gives ample
-# headroom while still catching a fit stuck in a pathological region.
-CHECKS_LOO_TIMEOUT_SECS <- 120
+# corpus fit). Each fit runs its chains one after the other on one core.
+CHECKS_LOO_TIMEOUT_SECS <- 240
+
+# Check 5 fits run side by side, one core each.
+CHECKS_LOO_WORKERS <- max(parallel::detectCores() - RESERVE_CORES, 1L)
 
 DIST_CODES <- c(lognormal = 1L, gamma = 2L, weibull = 3L, burr = 4L,
                 gengamma  = 5L)
@@ -256,6 +260,10 @@ subgroup_config <- list(
   )
 )
 
+
+unknown <- setdiff(names(datasets_sensitivity), names(pathogen_registry))
+if (length(unknown) > 0)
+  stop("datasets_sensitivity has unknown pathogen(s): ", paste(unknown, collapse = ", "))
 
 # A label that matches no dataset is a typo, not an empty analysis.
 for (p in names(subgroup_config)) {
@@ -432,6 +440,14 @@ for (pathogen in names(pathogen_registry)) {
 
   for (dist_name in HIERARCHICAL_FAMILIES) {
 
+    # Generalised gamma comes last. Its checks are skipped where the datasets
+    # the other families keep already fail its identifiability gate.
+    if (dist_name == "gengamma" &&
+        !.gg_checks_needed(datasets_full, lapply(by_family, `[[`, "datasets"))) {
+      message("\n  Checks for gengamma not needed: it is not fitted to the common datasets.")
+      next
+    }
+
     checks_file <- .checks_file(pathogen, dist_name)
 
     prior <- all_results[[pathogen]][["filtered"]][[dist_name]]
@@ -452,7 +468,9 @@ for (pathogen in names(pathogen_registry)) {
           dist_type = DIST_CODES[[dist_name]],
           verbose   = FALSE,
           filter    = TRUE,
-          loo_timeout_secs = CHECKS_LOO_TIMEOUT_SECS
+          loo_timeout_secs = CHECKS_LOO_TIMEOUT_SECS,
+          loo_workers      = CHECKS_LOO_WORKERS,
+          seed             = SEED
         )
       ),
       error = function(e) {
@@ -497,6 +515,15 @@ for (pathogen in names(pathogen_registry)) {
     !is.null(common) && !is.null(b$datasets) && !setequal(names(b$datasets), names(common))
   }, logical(1))
   analyses[["filtered_by_family"]] <- list(by_family = by_family[differs])
+
+  # Sensitivity analysis, the headline plus data that measure something else
+  with_sens <- .with_sensitivity_datasets(common, pathogen)
+  if (is.null(with_sens)) {
+    all_results[[pathogen]][["with_sensitivity"]] <- NULL
+  } else {
+    analyses[["with_sensitivity"]] <- list(datasets = with_sens)
+    message("  'with_sensitivity': adds ", paste(setdiff(names(with_sens), names(common)), collapse = ", "), ".")
+  }
 
   # Subgroup analyses, always built from the current corpus
   for (sg_name in names(subgroup_config[[pathogen]])) {
@@ -690,6 +717,7 @@ for (i in seq_along(tasks)) {
 rm(result)
 .stop_if_old_fits(old_models)
 to_fit <- tasks[needs_fit]
+to_fit <- to_fit[.longest_first(to_fit)]
 
 # ── 10. Dispatch every remaining task ───────────────────────────────────────
 # Each fit is saved to its own task file as it finishes, so an interrupted run

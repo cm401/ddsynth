@@ -58,7 +58,8 @@ sharp, well-defined gradient regardless of how concentrated the distribution is.
 
 The heuristic uses the moment estimator
 \deqn{\hat{\phi} = \left(\frac{1.35 \times \text{median}}{\text{IQR}}\right)^2}
-(equivalent to CV\eqn{^{-2}}, the method-of-moments gamma shape estimate)
+(equivalent to CV\eqn{^{-2}}, the method-of-moments gamma shape estimate,
+with 1.35 replaced by its expected value at the dataset's sample size)
 computed from each type-2 dataset.  If the median implied shape across
 type-2 datasets exceeds \code{max_implied_shape}, the function returns
 \code{FALSE}.

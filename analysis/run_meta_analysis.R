@@ -79,6 +79,14 @@ dir.create(OUTDIR, showWarnings = FALSE, recursive = TRUE)
          median  = NA_real_, q1 = NA_real_, q3 = NA_real_,
          min_val = NA_real_, max_val = NA_real_)
 
+  } else if (!is.null(d$expo_lower)) {
+    m <- .dataset_moments(d)
+    list(mean    = m[["mean"]],
+         sd      = m[["sd"]],
+         n       = n,
+         median  = NA_real_, q1 = NA_real_, q3 = NA_real_,
+         min_val = NA_real_, max_val = NA_real_)
+
   } else if (!is.null(d$freq_lower)) {
     mids        <- (d$freq_lower + d$freq_upper) / 2
     total_n     <- sum(d$freq_count)

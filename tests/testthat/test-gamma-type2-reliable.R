@@ -51,12 +51,11 @@ test_that("returns TRUE when implied shape is below threshold", {
 })
 
 test_that("returns TRUE at exactly the boundary (implied shape = max_implied_shape)", {
-  # phi_impl = 20 → IQR/median = 1.35/sqrt(20) ≈ 0.302
-  # IQR ≈ 0.302 * 10 = 3.02
-  ds <- list(d1 = .t2(median = 10, Q1 = 10 - 1.51, Q3 = 10 + 1.51))
-  # Should be TRUE (just at threshold, not exceeding)
-  result <- gamma_type2_reliable(ds, max_implied_shape = 20, verbose = FALSE)
-  expect_true(result)
+  ds    <- list(d1 = .t2(median = 10, Q1 = 10 - 1.51, Q3 = 10 + 1.51))
+  shape <- (10 / .dataset_moments(ds$d1)[["sd"]])^2
+  expect_equal(shape, 20, tolerance = 0.02)   # (1.35 * median / IQR)^2 for large n
+  expect_true(gamma_type2_reliable(ds, max_implied_shape = shape, verbose = FALSE))
+  expect_false(gamma_type2_reliable(ds, max_implied_shape = shape * 0.999, verbose = FALSE))
 })
 
 # ── 4. max_implied_shape threshold respected ──────────────────────────────────

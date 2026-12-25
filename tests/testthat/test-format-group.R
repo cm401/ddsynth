@@ -13,7 +13,7 @@ groups <- lapply(corpus, function(ds) vapply(ds, dataset_format_group, character
 
 test_that("every corpus object is covered", {
   built_in <- grep("^datasets_", ls(asNamespace("ddsynth")), value = TRUE)
-  expect_setequal(paste0("datasets_", names(corpus)), built_in)
+  expect_setequal(paste0("datasets_", names(corpus)), setdiff(built_in, "datasets_sensitivity"))
 })
 
 test_that("group counts per pathogen are as expected", {
@@ -21,11 +21,11 @@ test_that("group counts per pathogen are as expected", {
   n_s <- vapply(groups, function(g) sum(g == "S"), integer(1))
   expect_equal(n_i, c(CCHF = 2L, CCHF_extended = 4L, Cholera = 10L, COVID_19 = 12L,
                       Dengue = 14L, EVD = 4L, flu = 6L, Lassa = 1L, Measles = 3L,
-                      MERS = 2L, Mpox = 4L, MVD = 0L, Nipah = 1L, RVF = 1L,
+                      MERS = 2L, Mpox = 4L, MVD = 0L, Nipah = 5L, RVF = 1L,
                       SARS = 6L, Smallpox = 4L, typhoid = 15L, YFV = 3L, Zika = 1L))
   expect_equal(n_s, c(CCHF = 4L, CCHF_extended = 7L, Cholera = 6L, COVID_19 = 39L,
                       Dengue = 0L, EVD = 7L, flu = 8L, Lassa = 0L, Measles = 9L,
-                      MERS = 9L, Mpox = 12L, MVD = 2L, Nipah = 10L, RVF = 1L,
+                      MERS = 9L, Mpox = 12L, MVD = 2L, Nipah = 3L, RVF = 1L,
                       SARS = 16L, Smallpox = 0L, typhoid = 4L, YFV = 0L, Zika = 1L))
 })
 
@@ -35,7 +35,7 @@ test_that("groups follow the summary type except for the five group ranges", {
     type <- suppressWarnings(prepare_stan_data_from_datasets(corpus[[p]]))$summary_type
     g <- groups[[p]]
     expect_true(all(g[type <= 3] == "S"), info = p)
-    expect_true(all(g[type == 4] == "I"), info = p)
+    expect_true(all(g[type %in% c(4, 6)] == "I"), info = p)
     ranges <- names(g)[type == 5 & g == "S"]
     if (length(ranges)) group_ranges <- c(group_ranges, paste(p, ranges))
   }

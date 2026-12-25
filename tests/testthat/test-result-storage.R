@@ -39,7 +39,10 @@ test_that("stored results and checks can be tied to the Stan model version", {
   expect_true(.result_is_current(list(skipped = TRUE, datasets = ds), ds, model_md5 = "new"))
   chk <- list(mom_consistency = data.frame(dataset = c("a", "b")), datasets = ds)
   expect_false(.checks_are_current(chk, ds, model_md5 = "new"))
-  expect_true(.checks_are_current(c(chk, model_md5 = "new"), ds, model_md5 = "new"))
+  now <- c(chk, model_md5 = "new", checks_version = .CHECKS_VERSION)
+  expect_true(.checks_are_current(now, ds, model_md5 = "new"))
+  # made with the same model but older check rules
+  expect_false(.checks_are_current(c(chk, model_md5 = "new"), ds, model_md5 = "new"))
 })
 
 test_that("cached checks are tied to the datasets they were computed from", {
@@ -100,4 +103,66 @@ test_that("the headline uses the datasets that every family keeps", {
 test_that("an unknown core count means one fit at a time", {
   local_mocked_bindings(detectCores = function(...) NA_integer_, .package = "parallel")
   expect_message(fit_corpus_parallel(list()), "one fit at a time")
+})
+
+test_that("a timeout keeps the best tier that finished", {
+  skip_on_cran(); skip_on_os("windows")
+  f <- tempfile(fileext = ".rds"); on.exit(unlink(c(f, paste0(f, ".partial"))))
+  local_mocked_bindings(fit_with_escalation = function(..., on_tier) {
+    on_tier(list(fit = "tier 1", tier_label = "cheap", max_rhat = 1.2, converged = FALSE))
+    Sys.sleep(60)
+  })
+  seen <- NULL
+  suppressMessages(fit_corpus_parallel(
+    list(list(label = "t", datasets = ds, dist_name = "lognormal", stan_model = NULL,
+              output_file = f, timeout_secs = 2)),
+    on_complete = function(task, result) seen <<- result
+  ))
+  expect_equal(seen$fit, "tier 1")
+  expect_true(seen$timed_out)
+  expect_false(seen$converged)
+  expect_false(file.exists(paste0(f, ".partial")))
+  # retried like any other failure
+  expect_false(.result_is_current(seen, ds))
+  expect_true(.result_is_current(seen, ds, retry_failed = FALSE))
+})
+
+test_that("the forked pool returns results in order and survives failures", {
+  skip_on_cran(); skip_on_os("windows")
+  out <- .run_forked_pool(5, function(i) {
+    if (i == 2) Sys.sleep(60)
+    if (i == 3) stop("x")
+    i * 10
+  }, workers = 3, timeout_secs = 2)
+  expect_equal(out, list(10, NULL, NULL, 40, 50))
+  expect_equal(.run_forked_pool(0, identity), list())
+})
+
+test_that("generalised gamma checks are skipped only when it cannot be fitted", {
+  d <- c(ds, list(c = ds$a, e = ds$b))
+  local_mocked_bindings(should_attempt_gg = function(datasets, ...) length(datasets) >= 3)
+  expect_true(.gg_checks_needed(d, list(lognormal = d, burr = d[-1])))
+  expect_false(.gg_checks_needed(d, list(lognormal = d[1:2], burr = d)))
+  expect_false(.gg_checks_needed(d, list(lognormal = d[1], burr = d[2])))
+  # a family whose checks failed leaves the question open
+  expect_true(.gg_checks_needed(d, list(lognormal = d, burr = NULL)))
+})
+
+test_that("fits are started with the most expensive first", {
+  task <- function(dist, n) list(dist_name = dist, datasets = rep(ds, length.out = n))
+  tasks <- list(task("lognormal", 4), task("gamma", 4), task("burr", 20), task("weibull", 4))
+  expect_equal(.longest_first(tasks), c(3, 2, 4, 1))
+  expect_equal(.longest_first(list()), integer(0))
+})
+
+test_that("starting values depend only on the seed", {
+  sd_obj <- prepare_stan_data_from_datasets(ds, dist_type = 1)
+  set.seed(9); before <- runif(1); set.seed(9)
+  a <- .prior_inits(sd_obj, chains = 3, seed = 5)
+  expect_equal(runif(1), before)
+  expect_equal(a, .prior_inits(sd_obj, chains = 3, seed = 5))
+  expect_length(a, 3)
+  expect_false(identical(a[[1]], a[[2]]))
+  expect_equal(length(a[[1]]$loc_d_raw), 2)
+  expect_equal(dim(a[[1]]$beta_loc), 0L)
 })

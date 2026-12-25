@@ -54,7 +54,7 @@ cat(generate_results_table(all_results, model_weights = mw))
 
 
 # this is the data collected for SI:
-cat(generate_data_table(list(
+cat(generate_data_table(c(list(
   EVD      = datasets_EVD,
   MVD      = datasets_MVD,
   Lassa    = datasets_Lassa,
@@ -73,4 +73,9 @@ cat(generate_data_table(list(
   Measles  = datasets_Measles,
   Cholera  = datasets_Cholera,
   Typhoid  = datasets_typhoid
-)))
+), setNames(datasets_sensitivity,
+            paste(names(datasets_sensitivity), "(sensitivity analysis only)")))))
+
+# headline against the sensitivity analyses, for SI:
+sens_table <- compute_sensitivity_table(all_results, model_weights = mw)
+write.csv(sens_table, "results/sensitivity_table.csv", row.names = FALSE)

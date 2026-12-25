@@ -15,7 +15,9 @@ pre_inference_checks(
   n_sim = 2000,
   loo_iter = 4000,
   loo_chains = 2,
-  loo_timeout_secs = 120,
+  loo_timeout_secs = 240,
+  loo_workers = 1,
+  seed = 123,
   verbose = TRUE,
   filter = FALSE
 )
@@ -38,14 +40,14 @@ hierarchical model regardless.}
 \code{\link[=prepare_stan_data_from_datasets]{prepare_stan_data_from_datasets()}}.}
 
 \item{phi_outlier_threshold}{Multiplier used in the method-of-moments check.
-A dataset is flagged if its implied \code{phi} exceeds
-\code{phi_outlier_threshold * median(implied_phi)}. Defaults to \code{5}.}
+A dataset is flagged if the 95\% interval of its implied \code{phi} lies wholly
+above \code{phi_outlier_threshold * median(implied_phi)} or wholly below the
+median divided by it. Defaults to \code{5}.}
 
-\item{phi_spread_threshold}{Complementary criterion to
-\code{phi_outlier_threshold}: flags the min/max datasets when
-\code{max(implied_phi)/min(implied_phi)} exceeds this, catching two datasets
-pulling toward opposite extremes (neither individually far enough from
-the median to trip the other check). Calibrated on Weibull;}
+\item{phi_spread_threshold}{Flags the dataset with the highest lower limit
+and the one with the lowest upper limit when those two limits differ by
+more than this factor. Catches two datasets at opposite extremes, neither
+far enough from the median for the other rule. Defaults to \code{7}.}
 
 \item{phi_grid}{Numeric vector of \code{phi} values for the log-likelihood
 surface scan. Defaults to \code{seq(0.5, 50, by = 0.5)}.}
@@ -64,8 +66,13 @@ single-dataset fits. Defaults to \code{4000}.}
 \code{.kill_process_tree()} if it overruns. A normal fit takes a few seconds;
 this guards against the rare dataset whose single-parameter posterior
 lands in a genuinely slow numerical region and never returns. Default
-\code{120} (2 min). A killed fit is recorded as \code{NA} in \code{loo_fits}, the same
+\code{240} (4 min). A killed fit is recorded as \code{NA} in \code{loo_fits}, the same
 as any other Check 5 failure.}
+
+\item{loo_workers}{Number of leave-one-out fits run at the same time, each
+on one core. Defaults to \code{1}.}
+
+\item{seed}{Seed for the leave-one-out fits. Defaults to \code{123}.}
 
 \item{verbose}{Logical. If \code{TRUE} (default), prints a formatted summary of
 all check results to the console.}
@@ -79,7 +86,7 @@ returned dataset list.  Defaults to \code{FALSE}.}
 A named list with elements:
 \describe{
 \item{\code{mom_consistency}}{Data frame of implied \code{phi} per dataset with
-an \code{is_outlier} flag.}
+an \code{is_outlier} flag, from an SD that allows for the sample size.}
 \item{\code{prior_predictive}}{Data frame of 95\% prior predictive intervals
 for the implied SD of each dataset, with an \code{outside_prior_pi} flag.}
 \item{\code{map_probe}}{List with \code{phi_map} (MAP estimate of \code{phi}) and
@@ -103,8 +110,9 @@ The five checks performed are:
 \describe{
 \item{1. Method-of-moments consistency}{Estimates \code{phi} from each dataset
 individually (using \code{dist_type}'s own formula, all five families) and
-flags a dataset if it's far from the median (\code{phi_outlier_threshold})
-or is the min/max of a set whose spread exceeds \code{phi_spread_threshold}.}
+with 95\% limits, and flags a dataset whose whole interval is far from the
+median (\code{phi_outlier_threshold}), or the two datasets whose intervals are
+furthest apart if they differ by more than \code{phi_spread_threshold}.}
 \item{2. Prior predictive compatibility}{Simulates summary statistics from
 the prior and checks whether each observed value falls within the 95\%
 prior predictive interval. Datasets outside this range suggest a

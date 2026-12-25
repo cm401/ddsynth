@@ -78,6 +78,7 @@ library(dplyr)
 
 # Detect the summary-stat type of a single dataset entry.
 .detect_type <- function(d) {
+  if (!is.null(d$expo_lower) && !is.null(d$event_lower)) return("F")
   if (!is.null(d$freq_lower) && !is.null(d$freq_upper)) return("E")
   if (!is.null(d$freq_value) && !is.null(d$freq_count)) return("D")
   if (!is.null(d$mean)   && !is.null(d$sd))  return("C")
@@ -523,7 +524,8 @@ library(dplyr)
 # Panel F: Frequency table data — empirical CDF + fitted CDF overlay
 # =============================================================================
 #
-# Each freq-table dataset (type D = exact values; type E = interval-censored)
+# Each freq-table dataset (type D = exact values; type E = interval-censored;
+# type F = line list, drawn as type E)
 # gets its own sub-panel showing:
 #   • Green filled polygon  — empirical step CDF
 #   • Black step line       — empirical step CDF outline
@@ -545,6 +547,12 @@ library(dplyr)
   for (nm in names(datasets_all)) {
     d    <- datasets_all[[nm]]
     type <- .detect_type(d)
+    if (type == "F") {
+      # Shortest and longest delay the windows allow, shown like type E
+      d$freq_lower <- d$event_lower - d$expo_upper
+      d$freq_upper <- d$event_upper - d$expo_lower
+      type <- "E"
+    }
     if (type %in% c("D", "E"))
       freq_entries[[nm]] <- list(d = d, type = type,
                                  included = nm %in% filtered_names)
@@ -829,7 +837,7 @@ build_supp_figure <- function(pathogen,
                              function(d) .detect_type(d) %in% c("A","B","C"),
                              logical(1L)))
   n_freq_ds    <- sum(vapply(datasets_all,
-                             function(d) .detect_type(d) %in% c("D","E"),
+                             function(d) .detect_type(d) %in% c("D","E","F"),
                              logical(1L)))
 
   # ── CDF figure ───────────────────────────────────────────────────────────────

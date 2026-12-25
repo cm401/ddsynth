@@ -595,6 +595,7 @@ generate_results_table_split <- function(
 
 #' @noRd
 .detect_type <- function(d) {
+  if (!is.null(d$expo_lower) && !is.null(d$event_lower)) return("F")
   if (!is.null(d$freq_lower) && !is.null(d$freq_upper)) return("E")
   if (!is.null(d$freq_value) && !is.null(d$freq_count)) return("D")
   if (!is.null(d$mean)       && !is.null(d$sd))         return("C")
@@ -637,6 +638,11 @@ generate_results_table_split <- function(
     sprintf("\\textit{Freq. table (interval-censored).} Range: %s--%s",
       .fmt_num(min(d$freq_lower), digits),
       .fmt_num(max(d$freq_upper), digits))
+  } else if (type == "F") {
+    # shortest and longest delay the windows allow
+    sprintf("\\textit{Line list (exposure and onset windows).} Range: %s--%s",
+      .fmt_num(min(d$event_lower - d$expo_upper), digits),
+      .fmt_num(max(d$event_upper - d$expo_lower), digits))
   } else {
     "---"
   }
@@ -682,6 +688,8 @@ generate_results_table_split <- function(
 #'         then weighted median and observed range
 #'   \item \strong{Type E} (interval-censored frequency table): prefixed
 #'         \emph{Freq. table (interval-censored).}, then overall range
+#'   \item \strong{Type F} (line list of exposure and onset windows): prefixed
+#'         \emph{Line list}, then the shortest and longest possible delay
 #' }
 #' For Type D entries where \code{n} is absent, \eqn{n} is computed as
 #' \code{sum(freq_count)}.

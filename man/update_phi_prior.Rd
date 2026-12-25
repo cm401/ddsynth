@@ -44,9 +44,10 @@ data-derived centre.
 \item{Weibull}{\eqn{\phi} solved numerically from the CV via
 \eqn{CV^2 = \Gamma(1+2/k)/\Gamma(1+1/k)^2 - 1}}
 }
-For datasets that report only median + IQR, the SD is approximated as
-\eqn{(Q3-Q1)/1.35}; for median + range, as \eqn{(\max-\min)/4};
-for frequency tables, the weighted SD of the (mid-)points is used.
+For median + IQR and median + range, the SD is the reported width divided by
+its expected value in a normal sample of the same size (cf. Wan 2014,
+doi: 10.1186/1471-2288-14-135). Frequency tables use the sample SD of the
+(mid-)points, and line lists correct that SD for the width of the windows.
 }
 \examples{
 \dontrun{

@@ -227,3 +227,24 @@ test_that("type 7 event_observed must match the event windows", {
   expect_error(prep(event_observed = c(0, 0)), "event_observed must be 1")
   expect_error(prep(event_upper = c(5, 6)), "both be given")
 })
+
+test_that("gamma gets adaptive panel counts from one shared phi guess", {
+  # the solved location puts the p-th quantile at v
+  loc <- .solve_loc_for_quantile(7, 0.3, 2, phi = 4, kappa = 1)
+  expect_equal(qgamma(0.3, shape = 4, rate = 4 / exp(loc)), 7)
+  expect_equal(.dist_logpdf_r(7, 2, loc, 4, 1), dgamma(7, 4, 4 / exp(loc), log = TRUE))
+
+  ds <- list(a = list(median = 8, min = 2, max = 20, n = 30),
+             b = list(median = 7, Q1 = 5, Q3 = 10, n = 2000),
+             c = list(mean = 8, sd = 1, n = 50))
+  guess <- .shared_phi_guess(ds, 2, 0)
+  expect_equal(guess, max(vapply(ds, .mom_phi_guess, numeric(1), dist_type = 2, log_kappa_mean = 0)))
+  sd_obj <- suppressWarnings(prepare_stan_data_from_datasets(ds, dist_type = 2))
+  panels <- cbind(sd_obj$n_panels_stat1, sd_obj$n_panels_stat2, sd_obj$n_panels_stat3)
+  expect_true(all(panels >= 1 & panels <= 24))
+  expect_lt(min(panels[1:2, ]), 24)
+  # minimum and maximum get three times the panels of the rule, at most 24
+  inner <- .order_stat_n_panels(20, 30, 29.5, 1, 2L, guess, 1)
+  expect_equal(.order_stat_n_panels(20, 30, 30, 1, 2L, guess, 1) %in% c(3L * inner, 24L), TRUE)
+  expect_equal(.order_stat_n_panels(8, 30, 15.5, 1, 2L, NA_real_, 1), 24L)
+})

@@ -325,6 +325,69 @@ compute_pathogen_exceedance_table <- function(all_results, model_weights = NULL,
   do.call(rbind, rows)
 }
 
+#' Compare the headline with its sensitivity analyses
+#'
+#' One row per pathogen, sensitivity analysis and family for which both that
+#' analysis and the headline (`"filtered"`) have a converged fit. Median and P95
+#' are posterior predictive, defined as in [generate_results_table()].
+#'
+#' @param all_results,model_weights,rhat_threshold As in
+#'   [compute_pathogen_exceedance_table()].
+#' @param analyses Sensitivity analyses to compare.
+#' @param n_draws Posterior draws used for each estimate.
+#'
+#' @return A data frame with `pathogen`, `analysis`, `family`, `is_headline`
+#'   (is this the family reported in Table 1), `added` and `removed` (datasets
+#'   relative to the headline) and, for the headline (`_main`) and the
+#'   sensitivity analysis (`_sens`), `D`, `median` and `p95` with 95% limits
+#'   (`_low`, `_high`).
+#' @export
+compute_sensitivity_table <- function(all_results, model_weights = NULL,
+                                      analyses = c("with_sensitivity", "filtered_by_family"),
+                                      rhat_threshold = 1.05, n_draws = 4000L) {
+  if (is.null(model_weights)) model_weights <- compute_pathogen_model_bayes_factors(all_results)
+
+  estimates <- function(result, family, suffix) {
+    pred <- .predictive_draws(result$fit, family, n_draws = n_draws)
+    out <- list(length(result$datasets))
+    for (x in pred[c("median", "q95")])
+      out <- c(out, as.list(unname(stats::quantile(x, c(0.5, 0.025, 0.975), na.rm = TRUE))))
+    names(out) <- paste0(c("D", "median", "median_low", "median_high",
+                           "p95", "p95_low", "p95_high"), suffix)
+    out
+  }
+
+  rows <- list()
+  for (pathogen in names(all_results)) {
+    results <- all_results[[pathogen]]
+    usable  <- function(a, f) .result_is_usable(results[[a]][[f]], rhat_threshold)
+    ranked  <- names(model_weights[[pathogen]])
+    best    <- Filter(function(f) usable("filtered", f), ranked)[1L]
+    for (a in intersect(analyses, names(results))) {
+      for (f in names(results[[a]])) {
+        if (!usable(a, f) || !usable("filtered", f)) next
+        main <- results[["filtered"]][[f]]
+        sens <- results[[a]][[f]]
+        est  <- tryCatch(c(estimates(main, f, "_main"), estimates(sens, f, "_sens")),
+                         error = function(e) {
+                           message("  [WARN] no estimates for ", pathogen, "/", a, "/", f, ": ",
+                                   conditionMessage(e))
+                           NULL
+                         })
+        if (is.null(est)) next
+        rows[[length(rows) + 1L]] <- data.frame(
+          pathogen = pathogen, analysis = a, family = f, is_headline = f %in% best,
+          added   = paste(setdiff(names(sens$datasets), names(main$datasets)), collapse = ", "),
+          removed = paste(setdiff(names(main$datasets), names(sens$datasets)), collapse = ", "),
+          est, stringsAsFactors = FALSE
+        )
+      }
+    }
+  }
+  if (length(rows) == 0L) return(data.frame())
+  do.call(rbind, rows)
+}
+
 # -------------------------- 
 # Extract quantiles from CDF
 # -------------------------- 
@@ -1107,10 +1170,12 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
   n_panels_stat1 <- integer(n_datasets)
   n_panels_stat2 <- integer(n_datasets)
   n_panels_stat3 <- integer(n_datasets)
+  # gamma is fitted with one phi for all datasets
+  phi_shared <- if (dist_type == 2L) .shared_phi_guess(datasets, dist_type, custom_priors$log_kappa_mean)
   for (i in seq_len(n_datasets)) {
     if (summary_type[i] == 1L) {
       k_median <- (n_obs_vec[i] + 1) / 2
-      phi_guess <- .mom_phi_guess(datasets[[i]], dist_type, custom_priors$log_kappa_mean)
+      phi_guess <- if (dist_type == 2L) phi_shared else .mom_phi_guess(datasets[[i]], dist_type, custom_priors$log_kappa_mean)
       n_panels_stat1[i] <- .order_stat_n_panels(obs_stat1[i], n_obs_vec[i], k_median, resolution_vec[i], dist_type, phi_guess, exp(custom_priors$log_kappa_mean))
       n_panels_stat2[i] <- .order_stat_n_panels(obs_stat2[i], n_obs_vec[i], 1L,        resolution_vec[i], dist_type, phi_guess, exp(custom_priors$log_kappa_mean))
       n_panels_stat3[i] <- .order_stat_n_panels(obs_stat3[i], n_obs_vec[i], n_obs_vec[i], resolution_vec[i], dist_type, phi_guess, exp(custom_priors$log_kappa_mean))
@@ -1119,7 +1184,7 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
       k_median <- (n + 1) / 2
       k_q25 <- max((n + 1) / 4, 1)
       k_q75 <- min(3 * (n + 1) / 4, n)
-      phi_guess <- .mom_phi_guess(datasets[[i]], dist_type, custom_priors$log_kappa_mean)
+      phi_guess <- if (dist_type == 2L) phi_shared else .mom_phi_guess(datasets[[i]], dist_type, custom_priors$log_kappa_mean)
       n_panels_stat1[i] <- .order_stat_n_panels(obs_stat1[i], n, k_median, resolution_vec[i], dist_type, phi_guess, exp(custom_priors$log_kappa_mean))
       n_panels_stat2[i] <- .order_stat_n_panels(obs_stat2[i], n, k_q25,    resolution_vec[i], dist_type, phi_guess, exp(custom_priors$log_kappa_mean))
       n_panels_stat3[i] <- .order_stat_n_panels(obs_stat3[i], n, k_q75,    resolution_vec[i], dist_type, phi_guess, exp(custom_priors$log_kappa_mean))
@@ -1131,7 +1196,9 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
   stan_data$n_panels_stat2 <- as.array(n_panels_stat2)
   stan_data$n_panels_stat3 <- as.array(n_panels_stat3)
 
-  jp <- .joint_panel_counts(n_panels_stat1, n_panels_stat2, n_panels_stat3)
+  # the joint gamma model keeps the counts that follow from 24 panels
+  jp <- if (dist_type == 2L) .joint_panel_counts(rep(24L, n_datasets), rep(24L, n_datasets), rep(24L, n_datasets))
+        else .joint_panel_counts(n_panels_stat1, n_panels_stat2, n_panels_stat3)
   stan_data$n_panels_joint1 <- as.array(jp[, 1])
   stan_data$n_panels_joint2 <- as.array(jp[, 2])
   stan_data$n_panels_joint3 <- as.array(jp[, 3])
@@ -1258,16 +1325,10 @@ ensure_joint_panel_fields <- function(stan_data) {
 # per family from the empirical MAP-vs-MoM comparison this session): for
 # spread-type families (lognormal, gen. gamma - CV increases with phi) the
 # dangerous direction is phi too LOW; for concentration-type families
-# (Weibull, Burr XII - CV decreases with phi) it's phi too HIGH. Gamma is
-# excluded entirely (kept at the fixed 24 panels): its own MAP-vs-MoM
-# comparison showed a 99th-percentile ratio of 4.4x (vs ~1.7-2x for the
-# other concentration-type families), and covering that via margin alone
-# was found to require booking >96 panels even at moderate n - intractable,
-# and unnecessary, since that regime is exactly where the true log-density
-# is also vanishingly small (verified directly: both the reference and the
-# 24-panel scheme agree the region contributes ~0 to the posterior, they
-# just disagree on exactly how close to -Inf). Any residual risk for the
-# eligible families is caught by fit_with_escalation()'s Rhat/divergence
+# (Weibull, Burr XII, gamma - CV decreases with phi) it's phi too HIGH. Gamma
+# has one phi for all datasets, so its guess is the largest per-dataset value
+# (.shared_phi_guess(), checks in POINT1_LIKELIHOOD_MATHS.md Part F.5). Any
+# residual risk is caught by fit_with_escalation()'s Rhat/divergence
 # check, not by this heuristic alone.
 .panels_from_rho <- function(rho) {
   if (!is.finite(rho)) return(24L)
@@ -1286,6 +1347,7 @@ ensure_joint_panel_fields <- function(stan_data) {
 .solve_loc_for_quantile <- function(v, p, dist_type, phi, kappa) {
   switch(as.character(dist_type),
     "1" = log(v) - phi * stats::qnorm(p),
+    "2" = log(v) - log(stats::qgamma(p, phi, 1) / phi),
     "3" = log(v) - (1 / phi) * log(-log1p(-p)),
     "4" = log(v) - (1 / phi) * log((1 - p)^(-1 / kappa) - 1),
     "5" = { a <- 1 / kappa^2; w <- log(stats::qgamma(p, a, 1) / a) / kappa; log(v) - phi * w },
@@ -1293,12 +1355,11 @@ ensure_joint_panel_fields <- function(stan_data) {
   )
 }
 
-# Log-density, matching dist_logpdf_fun in the .stan files exactly (families
-# 1/3/4/5 only - gamma, family 2, never calls this since it keeps the fixed
-# panel count).
+# Log-density, matching dist_logpdf_fun in the .stan files exactly.
 .dist_logpdf_r <- function(x, dist_type, loc, phi, kappa) {
   switch(as.character(dist_type),
     "1" = stats::dlnorm(x, meanlog = loc, sdlog = phi, log = TRUE),
+    "2" = stats::dgamma(x, shape = phi, rate = phi / exp(loc), log = TRUE),
     "3" = stats::dweibull(x, shape = phi, scale = exp(loc), log = TRUE),
     "4" = { u <- log(x) - loc; log_term <- log1p(exp(phi * u))
             log(phi) + log(kappa) + (phi - 1) * u - loc - (kappa + 1) * log_term },
@@ -1308,41 +1369,160 @@ ensure_joint_panel_fields <- function(stan_data) {
   )
 }
 
-# Quick per-dataset method-of-moments phi guess, mirroring update_phi_prior()
-# (kept as a separate, self-contained copy rather than refactoring that
-# already-validated function, to avoid any risk of disturbing it).
-.mom_phi_guess <- function(d, dist_type, log_kappa_mean) {
-  dist_name <- c("1" = "lognormal", "2" = "gamma", "3" = "weibull",
-                 "4" = "burr12", "5" = "gengamma")[[as.character(dist_type)]]
-  kappa_val <- exp(log_kappa_mean)
-  mean_est <- sd_est <- NA_real_
-  if (!is.null(d$mean) && !is.null(d$sd)) { mean_est <- d$mean; sd_est <- d$sd
-  } else if (!is.null(d$median) && !is.null(d$Q1) && !is.null(d$Q3)) { mean_est <- d$median; sd_est <- (d$Q3 - d$Q1) / 1.35
-  } else if (!is.null(d$median) && !is.null(d$min) && !is.null(d$max)) { mean_est <- d$median; sd_est <- (d$max - d$min) / 4
+# Moment estimates ---------------------------------------------------------
+
+# Mean and SD of the range of n standard normal values, and the degrees of
+# freedom of the chi distribution that matches them (Patnaik 1950,
+# doi: 10.1093/biomet/37.1-2.78). Exact, by numerical integration.
+.range_cache <- new.env(parent = emptyenv())
+.range_moments <- function(n) {
+  key <- format(n, digits = 15)
+  if (!is.null(.range_cache[[key]])) return(.range_cache[[key]])
+  h <- 0.02
+  P <- stats::pnorm(seq(-9, 9, by = h))
+  m1 <- sum(1 - P^n - (1 - P)^n) * h
+  inner <- 1 - outer((1 - P)^n, P^n, "+") + pmax(outer(P, P, function(a, b) b - a), 0)^n
+  inner[lower.tri(inner, diag = TRUE)] <- 0
+  m2 <- 2 * sum(inner) * h^2 + h * m1   # the diagonal cells count half
+  out <- c(mean = m1, sd = sqrt(m2 - m1^2), df = m1^2 / (2 * (m2 - m1^2)))
+  .range_cache[[key]] <- out
+  out
+}
+
+# Approximate mean and SD of one dataset, whatever its format, and the degrees
+# of freedom `df` that say how well the SD is known. Ranges and IQRs are scaled
+# by their expected width in a normal sample of size n (cf. Wan 2014,
+# doi: 10.1186/1471-2288-14-135). For line lists the variance of the interval
+# midpoints is reduced by the part that comes from the width of the windows.
+# Derivation and checks in POINT4_LIKELIHOOD_MATHS.md Part E.11.
+.dataset_moments <- function(d) {
+  has <- function(...) all(vapply(c(...), function(f) !is.null(d[[f]]), logical(1)))
+  none <- c(mean = NA_real_, sd = NA_real_, df = NA_real_)
+  n <- if (has("n")) d[["n"]] else Inf
+  weighted <- function(x, count, window_var = 0) {
+    m <- sum(x * count) / sum(count)
+    v <- sum(count * (x - m)^2) / (sum(count) - 1) - window_var
+    c(mean = m, sd = if (is.finite(v) && v > 0) sqrt(v) else NA_real_, df = sum(count) - 1)
   }
-  if (is.na(mean_est) || is.na(sd_est) || sd_est <= 0) return(NA_real_)
-  tryCatch(switch(dist_name,
-    lognormal = sqrt(log(1 + (sd_est / mean_est)^2)),
-    weibull   = { cv <- sd_est / mean_est
-      stats::uniroot(function(k) sqrt(gamma(1 + 2/k) / gamma(1 + 1/k)^2 - 1) - cv, c(0.1, 200))$root },
-    gengamma  = { cv <- sd_est / mean_est; gs <- 1 / kappa_val^2
+
+  if (has("mean", "sd")) {
+    out <- c(mean = d[["mean"]], sd = d[["sd"]], df = n - 1)
+  } else if (has("median", "Q1", "Q3")) {
+    # quartiles at the ranks the likelihood uses, by Blom's approximation
+    p <- if (is.finite(n)) (min(0.75 * (n + 1), n) - 0.375) / (n + 0.25) else 0.75
+    z <- stats::qnorm(p)
+    df <- if (is.finite(n)) z^2 * (n + 2) * stats::dnorm(z)^2 / ((1 - p) * (2 * p - 1)) else Inf
+    out <- c(mean = d[["median"]], sd = (d[["Q3"]] - d[["Q1"]]) / (2 * z), df = df)
+  } else if (has("median", "min", "max")) {
+    if (n < 2) return(none)
+    width <- if (is.finite(n)) .range_moments(n) else c(mean = 4, df = Inf)
+    out <- c(mean = d[["median"]], sd = (d[["max"]] - d[["min"]]) / width[["mean"]],
+             df = width[["df"]])
+  } else if (has("freq_value", "freq_count")) {
+    out <- weighted(d[["freq_value"]], d[["freq_count"]])
+  } else if (has("freq_lower", "freq_upper", "freq_count")) {
+    out <- weighted((d[["freq_lower"]] + d[["freq_upper"]]) / 2, d[["freq_count"]])
+  } else if (has("expo_lower", "expo_upper", "event_lower", "event_upper", "freq_count")) {
+    seen  <- if (has("event_observed")) d[["event_observed"]] == 1 else rep(TRUE, length(d[["freq_count"]]))
+    count <- d[["freq_count"]][seen]
+    expo  <- cbind(d[["expo_lower"]], d[["expo_upper"]])[seen, , drop = FALSE]
+    event <- cbind(d[["event_lower"]], d[["event_upper"]])[seen, , drop = FALSE]
+    widths <- (expo[, 2] - expo[, 1])^2 + (event[, 2] - event[, 1])^2
+    out <- weighted(rowMeans(event) - rowMeans(expo), count, sum(widths * count) / sum(count) / 12)
+  } else {
+    return(none)
+  }
+  if (all(is.finite(out[1:2])) && all(out[1:2] > 0)) out else none
+}
+
+# phi of a family from a mean and SD, with kappa fixed. NA if there is none.
+.phi_from_moments <- function(mean_est, sd_est, dist_type, kappa_val) {
+  if (!is.finite(mean_est) || !is.finite(sd_est) || mean_est <= 0 || sd_est <= 0) return(NA_real_)
+  cv <- sd_est / mean_est
+  tryCatch(switch(as.character(dist_type),
+    "1" = sqrt(log(1 + cv^2)),
+    "2" = 1 / cv^2,
+    "3" = stats::uniroot(function(k) sqrt(gamma(1 + 2/k) / gamma(1 + 1/k)^2 - 1) - cv, c(0.1, 200))$root,
+    "5" = { gs <- 1 / kappa_val^2
       stats::uniroot(function(s) { a1 <- gs + s/kappa_val; a2 <- gs + 2*s/kappa_val
         sqrt(max(exp(lgamma(a2) + lgamma(gs) - 2*lgamma(a1)) - 1, 0)) - cv }, c(1e-6, 20))$root },
-    burr12    = { cv <- sd_est / mean_est; lower_c <- 2/kappa_val + 1e-6
+    "4" = { lower_c <- 2/kappa_val + 1e-6
       stats::uniroot(function(c_val) { lb1 <- lbeta(kappa_val - 1/c_val, 1 + 1/c_val); lb2 <- lbeta(kappa_val - 2/c_val, 1 + 2/c_val)
         sqrt(exp(lb2 - log(kappa_val) - 2*lb1) - 1) - cv }, c(lower_c, 50))$root }
   ), error = function(e) NA_real_)
+}
+
+# Implied phi of each dataset with 95% limits, which come from the limits of its
+# SD (chi-square with the dataset's `df`). A limit that cannot be computed is
+# left open (0 or Inf), so it never counts as evidence against the dataset.
+.implied_phi_table <- function(datasets, dist_type, kappa_val) {
+  rows <- lapply(datasets, function(d) {
+    mom <- .dataset_moments(d)
+    phi <- function(s) .phi_from_moments(mom[["mean"]], s, dist_type, kappa_val)
+    df  <- mom[["df"]]
+    ends <- if (is.na(mom[["sd"]]) || is.na(df) || df <= 0) {
+      c(NA_real_, NA_real_)
+    } else if (!is.finite(df)) {
+      rep(phi(mom[["sd"]]), 2)                        # no sample size reported
+    } else {
+      c(phi(mom[["sd"]] * sqrt(df / stats::qchisq(0.975, df))),
+        phi(mom[["sd"]] * sqrt(df / stats::qchisq(0.025, df))))
+    }
+    # phi falls with the SD except for lognormal and generalised gamma
+    if (!dist_type %in% c(1, 5)) ends <- rev(ends)
+    data.frame(mean_est = mom[["mean"]], sd_est = mom[["sd"]], sd_df = df,
+               implied_phi = phi(mom[["sd"]]),
+               phi_lo = if (is.na(ends[1])) 0 else ends[1],
+               phi_hi = if (is.na(ends[2])) Inf else ends[2])
+  })
+  cbind(dataset = names(datasets), do.call(rbind, rows), stringsAsFactors = FALSE, row.names = NULL)
+}
+
+# Check 1 flags for a table from .implied_phi_table(). A dataset is an outlier
+# if its whole interval is beyond the median rule, or if it is one of the two
+# remaining datasets whose intervals are further apart than the spread rule allows.
+.check1_flags <- function(tab, outlier_threshold = 5, spread_threshold = 7) {
+  has_phi <- !is.na(tab$implied_phi)
+  med_phi <- stats::median(tab$implied_phi, na.rm = TRUE)
+  tab$is_outlier_median <- has_phi & (tab$phi_lo > outlier_threshold * med_phi |
+                                      tab$phi_hi < med_phi / outlier_threshold)
+  tab$is_outlier_spread <- FALSE
+  # among the datasets the median rule keeps, so that one outlier does not
+  # take the dataset at the other end with it
+  rest <- which(has_phi & !tab$is_outlier_median)
+  if (length(rest) >= 2) {
+    top    <- rest[which.max(tab$phi_lo[rest])]
+    bottom <- rest[which.min(tab$phi_hi[rest])]
+    if (tab$phi_lo[top] / tab$phi_hi[bottom] > spread_threshold)
+      tab$is_outlier_spread[c(top, bottom)] <- TRUE
+  }
+  tab$is_outlier <- tab$is_outlier_median | tab$is_outlier_spread
+  tab
+}
+
+# phi guess for a model with one phi for all datasets. The largest per-dataset
+# value, because the panel count has to hold wherever the shared phi settles.
+.shared_phi_guess <- function(datasets, dist_type, log_kappa_mean) {
+  g <- vapply(datasets, .mom_phi_guess, numeric(1), dist_type = dist_type,
+              log_kappa_mean = log_kappa_mean)
+  if (any(is.finite(g))) max(g[is.finite(g)]) else NA_real_
+}
+
+# Quick per-dataset method-of-moments phi guess.
+.mom_phi_guess <- function(d, dist_type, log_kappa_mean) {
+  mom <- .dataset_moments(d)
+  .phi_from_moments(mom[["mean"]], mom[["sd"]], dist_type, exp(log_kappa_mean))
 }
 
 # Per-order-statistic panel count. Falls back to the original fixed 24 (i.e.
 # never worse than before) whenever the MoM guess or density evaluation is
 # unavailable or non-finite.
 .order_stat_n_panels <- function(v, n, k, resolution, dist_type, phi_guess, kappa_guess) {
-  if (dist_type == 2L) return(24L)
   if (is.na(phi_guess) || phi_guess <= 0 || is.na(v) || v <= 0) return(24L)
 
   margin_phi <- switch(as.character(dist_type),
     "1" = phi_guess * 0.6, "5" = phi_guess * 0.6,   # spread-type: danger = phi too LOW
+    "2" = phi_guess * 2.0,
     "3" = phi_guess * 2.0, "4" = phi_guess * 2.0,   # concentration-type: danger = phi too HIGH
     phi_guess
   )
@@ -1354,7 +1534,11 @@ ensure_joint_panel_fields <- function(stan_data) {
 
   se_asymp <- sqrt(p * (1 - p) / n) / exp(logf)
   rho <- resolution / se_asymp
-  .panels_from_rho(rho)
+  panels <- .panels_from_rho(rho)
+  # With one shared phi the minimum and maximum of a large study can sit far
+  # in the tail, where rho understates how steep the integrand is.
+  if (dist_type == 2L && (k <= 1 || k >= n)) panels <- min(3L * panels, 24L)
+  panels
 }
 
 
@@ -1397,9 +1581,10 @@ ensure_joint_panel_fields <- function(stan_data) {
 #'   \item{Weibull}{\eqn{\phi} solved numerically from the CV via
 #'     \eqn{CV^2 = \Gamma(1+2/k)/\Gamma(1+1/k)^2 - 1}}
 #' }
-#' For datasets that report only median + IQR, the SD is approximated as
-#' \eqn{(Q3-Q1)/1.35}; for median + range, as \eqn{(\max-\min)/4};
-#' for frequency tables, the weighted SD of the (mid-)points is used.
+#' For median + IQR and median + range, the SD is the reported width divided by
+#' its expected value in a normal sample of the same size (cf. Wan 2014,
+#' doi: 10.1186/1471-2288-14-135). Frequency tables use the sample SD of the
+#' (mid-)points, and line lists correct that SD for the width of the windows.
 #'
 #' @examples
 #' \dontrun{
@@ -1425,38 +1610,9 @@ update_phi_prior <- function(stan_data, datasets) {
   # been set to a domain-specific value via custom_priors, that will be used.
   kappa_val <- exp(stan_data$log_kappa_mean)
 
-  # Per-dataset moment estimates of mean and SD, covering all five summary types
   implied_phis <- vapply(datasets, function(d) {
-    mean_est <- sd_est <- NA_real_
-
-    if (!is.null(d$mean) && !is.null(d$sd)) {
-      mean_est <- d$mean
-      sd_est   <- d$sd
-    } else if (!is.null(d$median) && !is.null(d$Q1) && !is.null(d$Q3)) {
-      mean_est <- d$median
-      sd_est   <- (d$Q3 - d$Q1) / 1.35
-    } else if (!is.null(d$median) && !is.null(d$min) && !is.null(d$max)) {
-      mean_est <- d$median
-      sd_est   <- (d$max - d$min) / 4
-    } else if (!is.null(d$freq_value) && !is.null(d$freq_count)) {
-      w        <- d$freq_count / sum(d$freq_count)
-      mean_est <- sum(d$freq_value * w)
-      sd_est   <- sqrt(sum(w * (d$freq_value - mean_est)^2))
-    } else if (!is.null(d$freq_lower) && !is.null(d$freq_upper) &&
-               !is.null(d$freq_count)) {
-      mid      <- (d$freq_lower + d$freq_upper) / 2
-      w        <- d$freq_count / sum(d$freq_count)
-      mean_est <- sum(mid * w)
-      sd_est   <- sqrt(sum(w * (mid - mean_est)^2))
-    } else if (!is.null(d$expo_lower) && !is.null(d$expo_upper) &&
-               !is.null(d$event_lower) && !is.null(d$event_upper) &&
-               !is.null(d$freq_count)) {
-      delay_mid <- ((d$event_lower + d$event_upper) / 2) -
-                   ((d$expo_lower  + d$expo_upper)  / 2)
-      w         <- d$freq_count / sum(d$freq_count)
-      mean_est  <- sum(delay_mid * w)
-      sd_est    <- sqrt(sum(w * (delay_mid - mean_est)^2))
-    }
+    mom <- .dataset_moments(d)
+    mean_est <- mom[["mean"]]; sd_est <- mom[["sd"]]
 
     if (is.na(mean_est) || is.na(sd_est) || sd_est <= 0) return(NA_real_)
 
@@ -1622,33 +1778,8 @@ should_attempt_gg <- function(datasets,
 
   # ── Per-dataset CV estimates ────────────────────────────────────────────────
   cvs <- vapply(datasets, function(d) {
-    mean_est <- sd_est <- NA_real_
-
-    if (!is.null(d$mean) && !is.null(d$sd)) {
-      mean_est <- d$mean;  sd_est <- d$sd
-    } else if (!is.null(d$median) && !is.null(d$Q1) && !is.null(d$Q3)) {
-      mean_est <- d$median;  sd_est <- (d$Q3 - d$Q1) / 1.35
-    } else if (!is.null(d$median) && !is.null(d$min) && !is.null(d$max)) {
-      mean_est <- d$median;  sd_est <- (d$max - d$min) / 4
-    } else if (!is.null(d$freq_value) && !is.null(d$freq_count)) {
-      w        <- d$freq_count / sum(d$freq_count)
-      mean_est <- sum(d$freq_value * w)
-      sd_est   <- sqrt(sum(w * (d$freq_value - mean_est)^2))
-    } else if (!is.null(d$freq_lower) && !is.null(d$freq_upper) &&
-               !is.null(d$freq_count)) {
-      mid      <- (d$freq_lower + d$freq_upper) / 2
-      w        <- d$freq_count / sum(d$freq_count)
-      mean_est <- sum(mid * w)
-      sd_est   <- sqrt(sum(w * (mid - mean_est)^2))
-    } else if (!is.null(d$expo_lower) && !is.null(d$expo_upper) &&
-               !is.null(d$event_lower) && !is.null(d$event_upper) &&
-               !is.null(d$freq_count)) {
-      delay_mid <- ((d$event_lower + d$event_upper) / 2) -
-                   ((d$expo_lower  + d$expo_upper)  / 2)
-      w         <- d$freq_count / sum(d$freq_count)
-      mean_est  <- sum(delay_mid * w)
-      sd_est    <- sqrt(sum(w * (delay_mid - mean_est)^2))
-    }
+    mom <- .dataset_moments(d)
+    mean_est <- mom[["mean"]]; sd_est <- mom[["sd"]]
 
     if (is.na(mean_est) || is.na(sd_est) || mean_est <= 0 || sd_est <= 0)
       return(NA_real_)
@@ -1800,7 +1931,8 @@ burr_phid_reliable <- function(datasets, stan_model, n_starts = 10,
 #'
 #' The heuristic uses the moment estimator
 #' \deqn{\hat{\phi} = \left(\frac{1.35 \times \text{median}}{\text{IQR}}\right)^2}
-#' (equivalent to CV\eqn{^{-2}}, the method-of-moments gamma shape estimate)
+#' (equivalent to CV\eqn{^{-2}}, the method-of-moments gamma shape estimate,
+#' with 1.35 replaced by its expected value at the dataset's sample size)
 #' computed from each type-2 dataset.  If the median implied shape across
 #' type-2 datasets exceeds \code{max_implied_shape}, the function returns
 #' \code{FALSE}.
@@ -1860,9 +1992,8 @@ gamma_type2_reliable <- function(datasets,
 
   # ── Check 1: implied shape ──────────────────────────────────────────────────
   implied_shapes <- vapply(type2_ds, function(d) {
-    iqr <- d$Q3 - d$Q1
-    if (iqr <= 0 || d$median <= 0) return(NA_real_)
-    (1.35 * d$median / iqr)^2
+    mom <- .dataset_moments(d[c("median", "Q1", "Q3", "n")])
+    (mom[["mean"]] / mom[["sd"]])^2
   }, numeric(1))
 
   implied_shapes_valid <- implied_shapes[!is.na(implied_shapes)]
@@ -1903,8 +2034,7 @@ gamma_type2_reliable <- function(datasets,
 
 #' Check whether a corpus is safe from gamma's slow-incomplete-gamma-series risk
 #'
-#' An extreme method-of-moments-implied gamma shape (often a small-n
-#' `(max-min)/4` artifact) can drive NUTS into Stan's slow
+#' An extreme method-of-moments-implied gamma shape can drive NUTS into Stan's slow
 #' `grad_reg_lower_inc_gamma` series during warmup, hanging for hours
 #' without erroring. Not caught by `pre_inference_checks()`'s lognormal-proxy
 #' filter. 
@@ -1922,23 +2052,8 @@ gamma_type2_reliable <- function(datasets,
 gamma_phi_extreme_safe <- function(datasets, max_implied_phi = 60, verbose = TRUE) {
 
   implied_phi <- vapply(datasets, function(d) {
-    mean_est <- sd_est <- NA_real_
-    if (!is.null(d$mean) && !is.null(d$sd)) {
-      mean_est <- d$mean; sd_est <- d$sd
-    } else if (!is.null(d$median) && !is.null(d$Q1) && !is.null(d$Q3)) {
-      mean_est <- d$median; sd_est <- (d$Q3 - d$Q1) / 1.35
-    } else if (!is.null(d$median) && !is.null(d$min) && !is.null(d$max)) {
-      mean_est <- d$median; sd_est <- (d$max - d$min) / 4
-    } else if (!is.null(d$freq_value) && !is.null(d$freq_count)) {
-      w <- d$freq_count / sum(d$freq_count)
-      mean_est <- sum(d$freq_value * w)
-      sd_est   <- sqrt(sum(w * (d$freq_value - mean_est)^2))
-    } else if (!is.null(d$freq_lower) && !is.null(d$freq_upper) && !is.null(d$freq_count)) {
-      mid <- (d$freq_lower + d$freq_upper) / 2
-      w   <- d$freq_count / sum(d$freq_count)
-      mean_est <- sum(mid * w)
-      sd_est   <- sqrt(sum(w * (mid - mean_est)^2))
-    }
+    mom <- .dataset_moments(d)
+    mean_est <- mom[["mean"]]; sd_est <- mom[["sd"]]
     if (is.na(mean_est) || is.na(sd_est) || mean_est <= 0 || sd_est <= 0) return(NA_real_)
     (mean_est / sd_est)^2
   }, numeric(1))
@@ -2115,8 +2230,9 @@ compile_stan_model <- function(model = c("factorised", "joint")) {
 #' \describe{
 #'   \item{1. Method-of-moments consistency}{Estimates `phi` from each dataset
 #'     individually (using `dist_type`'s own formula, all five families) and
-#'     flags a dataset if it's far from the median (`phi_outlier_threshold`)
-#'     or is the min/max of a set whose spread exceeds `phi_spread_threshold`.}
+#'     with 95% limits, and flags a dataset whose whole interval is far from the
+#'     median (`phi_outlier_threshold`), or the two datasets whose intervals are
+#'     furthest apart if they differ by more than `phi_spread_threshold`.}
 #'   \item{2. Prior predictive compatibility}{Simulates summary statistics from
 #'     the prior and checks whether each observed value falls within the 95%
 #'     prior predictive interval. Datasets outside this range suggest a
@@ -2145,14 +2261,13 @@ compile_stan_model <- function(model = c("factorised", "joint")) {
 #' @param custom_priors Optional named list of prior overrides passed to
 #'   [prepare_stan_data_from_datasets()].
 #' @param phi_outlier_threshold Multiplier used in the method-of-moments check.
-#'   A dataset is flagged if its implied `phi` exceeds
-#'   `phi_outlier_threshold * median(implied_phi)`. Defaults to `5`.
-#' @param phi_spread_threshold Complementary criterion to
-#'   `phi_outlier_threshold`: flags the min/max datasets when
-#'   `max(implied_phi)/min(implied_phi)` exceeds this, catching two datasets
-#'   pulling toward opposite extremes (neither individually far enough from
-#'   the median to trip the other check). Calibrated on Weibull; 
-#'   
+#'   A dataset is flagged if the 95% interval of its implied `phi` lies wholly
+#'   above `phi_outlier_threshold * median(implied_phi)` or wholly below the
+#'   median divided by it. Defaults to `5`.
+#' @param phi_spread_threshold Flags the dataset with the highest lower limit
+#'   and the one with the lowest upper limit when those two limits differ by
+#'   more than this factor. Catches two datasets at opposite extremes, neither
+#'   far enough from the median for the other rule. Defaults to `7`.
 #' @param phi_grid Numeric vector of `phi` values for the log-likelihood
 #'   surface scan. Defaults to `seq(0.5, 50, by = 0.5)`.
 #' @param n_sim Number of draws for the prior predictive check. Defaults to
@@ -2166,8 +2281,11 @@ compile_stan_model <- function(model = c("factorised", "joint")) {
 #'   `.kill_process_tree()` if it overruns. A normal fit takes a few seconds;
 #'   this guards against the rare dataset whose single-parameter posterior
 #'   lands in a genuinely slow numerical region and never returns. Default
-#'   `120` (2 min). A killed fit is recorded as `NA` in `loo_fits`, the same
+#'   `240` (4 min). A killed fit is recorded as `NA` in `loo_fits`, the same
 #'   as any other Check 5 failure.
+#' @param loo_workers Number of leave-one-out fits run at the same time, each
+#'   on one core. Defaults to `1`.
+#' @param seed Seed for the leave-one-out fits. Defaults to `123`.
 #' @param verbose Logical. If `TRUE` (default), prints a formatted summary of
 #'   all check results to the console.
 #' @param filter Logical. If `TRUE`, any dataset flagged by at least one
@@ -2178,7 +2296,7 @@ compile_stan_model <- function(model = c("factorised", "joint")) {
 #' @return A named list with elements:
 #'   \describe{
 #'     \item{`mom_consistency`}{Data frame of implied `phi` per dataset with
-#'       an `is_outlier` flag.}
+#'       an `is_outlier` flag, from an SD that allows for the sample size.}
 #'     \item{`prior_predictive`}{Data frame of 95% prior predictive intervals
 #'       for the implied SD of each dataset, with an `outside_prior_pi` flag.}
 #'     \item{`map_probe`}{List with `phi_map` (MAP estimate of `phi`) and
@@ -2202,7 +2320,9 @@ pre_inference_checks <- function(datasets,
                                  n_sim                 = 2000,
                                  loo_iter              = 4000,
                                  loo_chains            = 2,
-                                 loo_timeout_secs      = 120,
+                                 loo_timeout_secs      = 240,
+                                 loo_workers           = 1,
+                                 seed                  = 123,
                                  verbose               = TRUE,
                                  filter                = FALSE) {
 
@@ -2219,73 +2339,11 @@ pre_inference_checks <- function(datasets,
   results <- list()
 
   # ── Check 1: Method-of-moments consistency ────────────────────────────────
-  # Estimate implied phi from each dataset individually. For each distribution:
-  #   lognormal : phi = log-SD -> approximate as sd(log(x)); use CV approximation
-  #   gamma     : phi = shape  -> (mean/sd)^2
-  #   weibull   : phi = shape  -> approximate from CV via Newton iteration
-  mom_df <- purrr::imap_dfr(datasets, function(d, name) {
-    mean_est <- sd_est <- NA_real_
-
-    if (!is.null(d$mean) && !is.null(d$sd)) {
-      mean_est <- d$mean
-      sd_est   <- d$sd
-    } else if (!is.null(d$median) && !is.null(d$Q1) && !is.null(d$Q3)) {
-      mean_est <- d$median
-      sd_est   <- (d$Q3 - d$Q1) / 1.35
-    } else if (!is.null(d$median) && !is.null(d$min) && !is.null(d$max)) {
-      mean_est <- d$median
-      sd_est   <- (d$max - d$min) / 4
-    } else if (!is.null(d$freq_value) && !is.null(d$freq_count)) {
-      w        <- d$freq_count / sum(d$freq_count)
-      mean_est <- sum(d$freq_value * w)
-      sd_est   <- sqrt(sum(w * (d$freq_value - mean_est)^2))
-    } else if (!is.null(d$freq_lower) && !is.null(d$freq_upper) && !is.null(d$freq_count)) {
-      mid      <- (d$freq_lower + d$freq_upper) / 2
-      w        <- d$freq_count / sum(d$freq_count)
-      mean_est <- sum(mid * w)
-      sd_est   <- sqrt(sum(w * (mid - mean_est)^2))
-    }
-
-    implied_phi <- NA_real_
-    if (!is.na(mean_est) && !is.na(sd_est) && sd_est > 0) {
-      implied_phi <- switch(dist_name,
-        lognormal = sqrt(log(1 + (sd_est / mean_est)^2)),    # approx sdlog (sigma)
-        gamma     = (mean_est / sd_est)^2,                 # shape = (mean/sd)^2
-        weibull   = {                                       # invert CV numerically
-          cv <- sd_est / mean_est
-          # CV^2 = Gamma(1+2/k)/Gamma(1+1/k)^2 - 1; solve for k
-          obj <- function(k) sqrt(gamma(1 + 2/k) / gamma(1 + 1/k)^2 - 1) - cv
-          tryCatch(stats::uniroot(obj, c(0.1, 200))$root, error = function(e) NA_real_)
-        },
-        # Reuse .mom_phi_guess() rather than duplicate its uniroot logic.
-        burr12   = .mom_phi_guess(d, dist_type, stan_data$log_kappa_mean),
-        gengamma = .mom_phi_guess(d, dist_type, stan_data$log_kappa_mean)
-      )
-    }
-
-    tibble::tibble(dataset = name, mean_est = mean_est, sd_est = sd_est,
-                   implied_phi = implied_phi)
-  })
-
-  med_phi  <- stats::median(mom_df$implied_phi, na.rm = TRUE)
-  mom_df   <- dplyr::mutate(
-    mom_df,
-    is_outlier_median = !is.na(implied_phi) &
-      (implied_phi > phi_outlier_threshold * med_phi |
-       implied_phi < med_phi / phi_outlier_threshold)
-  )
-
-  # Distance-from-median misses two datasets pulling toward opposite
-  # extremes at once (see Part E.10). OR-ing only adds flags, never removes.
-  phi_valid <- mom_df$implied_phi[!is.na(mom_df$implied_phi)]
-  spread    <- if (length(phi_valid) >= 2) max(phi_valid) / min(phi_valid) else NA_real_
-  mom_df    <- dplyr::mutate(
-    mom_df,
-    is_outlier_spread = !is.na(implied_phi) & !is.na(spread) &
-      spread > phi_spread_threshold &
-      (implied_phi == max(phi_valid) | implied_phi == min(phi_valid)),
-    is_outlier = is_outlier_median | is_outlier_spread
-  )
+  # A dataset is flagged only if the 95% interval of its implied phi is still
+  # too far from the others (POINT4_LIKELIHOOD_MATHS.md Part E.11).
+  mom_df <- tibble::as_tibble(.check1_flags(
+    .implied_phi_table(datasets, dist_type, exp(stan_data$log_kappa_mean)),
+    phi_outlier_threshold, phi_spread_threshold))
   results$mom_consistency <- mom_df
 
   # ── Check 2: Prior predictive compatibility ────────────────────────────────
@@ -2384,61 +2442,27 @@ pre_inference_checks <- function(datasets,
   results$ll_surface <- ll_surface
 
   # ── Check 5: Leave-one-out single-dataset fits ────────────────────────────
-  loo_fits <- purrr::imap_dfr(datasets, function(d, name) {
-    # suppressWarnings() is intentional here: n_datasets = 1 is expected for
-    # each LOO fit (triggering the tau identifiability warning), and divergent
-    # transitions / treedepth warnings from individual fits are uninformative
-    # in this diagnostic context.
-    single_data <- tryCatch(
-      suppressWarnings(
-        prepare_stan_data_from_datasets(stats::setNames(list(d), name),
-                                        dist_type     = dist_type,
-                                        custom_priors = custom_priors)
-      ),
-      error = function(e) NULL
-    )
-    if (is.null(single_data)) {
-      return(tibble::tibble(dataset = name, phi_mean = NA_real_,
-                            phi_lo = NA_real_, phi_hi = NA_real_,
-                            rhat = NA_real_,   n_eff = NA_real_))
-    }
-
-    # Forked with a timeout (not a plain tryCatch): a fit stuck in a
-    # pathologically slow numerical region for this one dataset never
-    # errors on its own, so this is the only thing that reclaims it. Same
-    # mechanism as fit_corpus_parallel()'s task timeout, just scaled down -
-    # a single-dataset fit at fixed settings normally takes a few seconds.
-    fit <- tryCatch({
-      job <- parallel::mcparallel(
-        suppressWarnings(
-          rstan::sampling(stan_model, data = single_data,
-                          iter = loo_iter, chains = loo_chains,
-                          refresh = 0, show_messages = FALSE)
-        ),
-        silent = TRUE
-      )
-      collected <- parallel::mccollect(job, wait = FALSE, timeout = loo_timeout_secs)
-      result <- collected[[as.character(job$pid)]]
-      if (is.null(result)) .kill_process_tree(job$pid)
-      result
-    }, error = function(e) NULL)
-    if (is.null(fit) || !inherits(fit, "stanfit") || fit@mode != 0L) {
-      return(tibble::tibble(dataset = name, phi_mean = NA_real_,
-                            phi_lo = NA_real_, phi_hi = NA_real_,
-                            rhat = NA_real_,   n_eff = NA_real_))
-    }
-
-    # phi_d (not phi): the point-4 hierarchical model has no shared scalar
-    # phi. With n_datasets == 1 here, phi_d is a length-1 vector, giving the
-    # same single-dataset posterior the old shared phi used to.
-    s <- rstan::summary(fit, pars = "phi_d")$summary
-    tibble::tibble(dataset  = name,
-                   phi_mean = s[, "mean"],
-                   phi_lo   = s[, "2.5%"],
-                   phi_hi   = s[, "97.5%"],
-                   rhat     = s[, "Rhat"],
-                   n_eff    = s[, "n_eff"])
-  })
+  # Each fit runs in its own forked process with a time limit, since a fit stuck
+  # in a slow numerical region never errors by itself. Warnings are expected
+  # (one dataset cannot identify tau) and are not shown.
+  loo_one <- function(i) {
+    single_data <- suppressWarnings(
+      prepare_stan_data_from_datasets(datasets[i], dist_type = dist_type,
+                                      custom_priors = custom_priors))
+    fit <- suppressWarnings(
+      rstan::sampling(stan_model, data = single_data, iter = loo_iter, chains = loo_chains,
+                      cores = 1, seed = seed, refresh = 0, show_messages = FALSE))
+    if (!inherits(fit, "stanfit") || fit@mode != 0L) return(NULL)
+    # with one dataset phi_d has length 1
+    rstan::summary(fit, pars = "phi_d")$summary[1, c("mean", "2.5%", "97.5%", "Rhat", "n_eff")]
+  }
+  loo_raw <- .run_forked_pool(length(datasets), loo_one, workers = loo_workers,
+                              timeout_secs = loo_timeout_secs)
+  loo_fits <- tibble::as_tibble(do.call(rbind, lapply(seq_along(datasets), function(i) {
+    s <- if (is.numeric(loo_raw[[i]]) && length(loo_raw[[i]]) == 5L) unname(loo_raw[[i]]) else rep(NA_real_, 5)
+    data.frame(dataset = names(datasets)[i], phi_mean = s[1], phi_lo = s[2], phi_hi = s[3],
+               rhat = s[4], n_eff = s[5], stringsAsFactors = FALSE)
+  })))
   results$loo_fits <- loo_fits
 
   # ── Per-dataset LOO overlap flag (needed for filter, computed unconditionally)
@@ -2464,6 +2488,7 @@ pre_inference_checks <- function(datasets,
   }
   results$datasets <- datasets_out
   results$input_datasets <- datasets
+  results$checks_version <- .CHECKS_VERSION
 
   # ── Verbose summary ───────────────────────────────────────────────────────
   if (verbose) {
@@ -3163,6 +3188,19 @@ make_stan_init_fn <- function(stan_data) {
   }
 }
 
+# Starting values for each chain, the prior means with normal jitter on the
+# unconstrained scale. Depends only on `seed` and leaves the RNG state alone.
+.prior_inits <- function(stan_data, chains = 4L, seed = 123, jitter = 0.3) {
+  centre <- make_stan_init_fn(stan_data)()
+  old <- get0(".Random.seed", envir = globalenv(), inherits = FALSE)
+  on.exit(if (is.null(old)) suppressWarnings(rm(".Random.seed", envir = globalenv()))
+          else assign(".Random.seed", old, envir = globalenv()))
+  set.seed(seed)
+  lapply(seq_len(chains), function(i) {
+    lapply(centre, function(x) x + stats::rnorm(length(x), 0, jitter))
+  })
+}
+
 #' Fit Stan model to simulated data
 #'
 #' @param sim_data Simulated data from generate_hierarchical_data
@@ -3220,15 +3258,22 @@ fit_model <- function(sim_data, stan_model,
 #' @param seed Passed to every tier for reproducibility.
 #' @param init Optional init argument passed to every tier (e.g.
 #'   `make_stan_init_fn(stan_data)`); default `NULL` uses Stan's own default.
+#'   `"prior"` starts each chain near the prior means (`.prior_inits()`).
 #' @param verbose If `TRUE` (default), reports which tier was used and why.
+#' @param time_budget_secs A further tier is not started if it cannot finish
+#'   within this many seconds in total, judged from the time the last tier took.
+#' @param on_tier Optional `function(best)`, called after each tier that did not
+#'   converge with the best result so far, e.g. to save it.
 #' @return A list: `fit` (the `stanfit` object from whichever tier
 #'   succeeded, or the last tier tried if none converged), `tier` (integer,
 #'   which tier succeeded or was last attempted), `max_rhat`, `divergences`,
-#'   `converged` (logical), and `runtime_secs` (total across all tiers
-#'   attempted).
+#'   `converged` (logical), `runtime_secs` (total across all tiers
+#'   attempted), `tiers_tried` (diagnostics and seconds of every tier run) and
+#'   `stopped` (`"time budget"` if the ladder ended early, else `NULL`).
 #' @export
 fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
-                                 seed = 123, init = NULL, verbose = TRUE) {
+                                 seed = 123, init = NULL, verbose = TRUE,
+                                 time_budget_secs = Inf, on_tier = NULL) {
   tiers <- list(
     list(label = "cheap",    chains = 4, iter = 4000,  warmup = 2000, control = list(adapt_delta = 0.9,  max_treedepth = 10)),
     list(label = "moderate", chains = 4, iter = 6000,  warmup = 2000, control = list(adapt_delta = 0.95, max_treedepth = 11)),
@@ -3247,17 +3292,36 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
   t_total0 <- Sys.time()
   result <- NULL
   best <- NULL   # best-so-far by (max_rhat, div_rate), in case no tier fully converges
+  history <- list()
+  stopped <- NULL
+  last <- NULL   # seconds and iterations of the last tier that ran
+  elapsed <- function() as.numeric(Sys.time() - t_total0, units = "secs")
   for (i in seq_along(tiers)) {
     tier <- tiers[[i]]
-    if (verbose) message(sprintf("  [fit_with_escalation] trying tier %d/%d ('%s': iter=%d, adapt_delta=%.3f)...",
-                                  i, length(tiers), tier$label, tier$iter, tier$control$adapt_delta))
-    fit <- tryCatch(
-      rstan::sampling(stan_model, data = stan_data, chains = tier$chains, iter = tier$iter,
-                       warmup = tier$warmup, control = tier$control, seed = seed,
-                       init = if (is.null(init)) "random" else init, refresh = 0,
-                       show_messages = FALSE),
-      error = function(e) { if (verbose) message("    tier failed to run: ", conditionMessage(e)); NULL }
-    )
+    # A later tier takes at least as long per iteration as the one before.
+    if (!is.null(last) && elapsed() + last$secs * tier$iter / last$iter > time_budget_secs) {
+      stopped <- "time budget"
+      if (verbose) message("  [fit_with_escalation] tier '", tier$label, "' not started: it cannot finish in the time left.")
+      break
+    }
+    t_tier0 <- elapsed()
+    run_tier <- function(init_i) {
+      fit <- tryCatch(
+        rstan::sampling(stan_model, data = stan_data, chains = tier$chains, iter = tier$iter,
+                         warmup = tier$warmup, control = tier$control, seed = seed,
+                         init = init_i, refresh = 0, show_messages = FALSE),
+        error = function(e) { if (verbose) message("    tier failed to run: ", conditionMessage(e)); NULL }
+      )
+      # a chain that could not start leaves an empty or short fit
+      ok <- inherits(fit, "stanfit") && fit@mode == 0L && length(fit@sim$samples) == tier$chains
+      if (ok) fit else NULL
+    }
+    fit <- if (identical(init, "prior")) run_tier(.prior_inits(stan_data, tier$chains, seed)) else
+      run_tier(if (is.null(init)) "random" else init)
+    if (is.null(fit) && identical(init, "prior")) {
+      if (verbose) message("    starting values near the prior means failed, using random ones.")
+      fit <- run_tier("random")
+    }
     if (is.null(fit)) next
 
     s <- rstan::summary(fit)$summary
@@ -3280,6 +3344,10 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
 
     result <- list(fit = fit, tier = i, tier_label = tier$label, max_rhat = max_rhat,
                     divergences = div, div_rate = div_rate, converged = converged)
+    last <- list(secs = elapsed() - t_tier0, iter = tier$iter)
+    history[[length(history) + 1L]] <- data.frame(
+      tier = tier$label, max_rhat = max_rhat, div_rate = div_rate, secs = last$secs,
+      stringsAsFactors = FALSE)
     if (converged) break
     # Track the best-so-far result (lower max_rhat wins; div_rate breaks ties)
     # so that if no tier converges, we return the least-bad attempt rather
@@ -3287,6 +3355,10 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
     if (is.null(best) || max_rhat < best$max_rhat ||
         (max_rhat == best$max_rhat && div_rate < best$div_rate)) {
       best <- result
+    }
+    if (!is.null(on_tier)) {
+      tryCatch(on_tier(c(best, list(tiers_tried = do.call(rbind, history)))),
+               error = function(e) if (verbose) message("    on_tier failed: ", conditionMessage(e)))
     }
   }
 
@@ -3296,12 +3368,45 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
   if (!result$converged && !is.null(best) && best$max_rhat <= result$max_rhat && best$tier != result$tier) {
     result <- best
   }
-  result$runtime_secs <- as.numeric(Sys.time() - t_total0, units = "secs")
+  result$runtime_secs <- elapsed()
+  result$tiers_tried  <- do.call(rbind, history)
+  result$stopped      <- stopped
   if (verbose && !result$converged) {
     message("  [fit_with_escalation] WARNING: did not reach Rhat<", rhat_target,
-            " even at the production tier (max_Rhat=", round(result$max_rhat, 4), ").")
+            if (is.null(stopped)) " even at the production tier" else " in the time allowed",
+            " (max_Rhat=", round(result$max_rhat, 4), ").")
   }
   result
+}
+
+# Runs fun(i) for i in 1..n in forked processes, at most `workers` at a time.
+# A job is killed after `timeout_secs`. The result is NULL where a job was
+# killed or failed.
+.run_forked_pool <- function(n, fun, workers = 1L, timeout_secs = Inf) {
+  out <- vector("list", n)
+  jobs <- list(); index <- list(); started <- list()
+  nxt <- 1L
+  while (nxt <= n || length(jobs) > 0L) {
+    while (nxt <= n && length(jobs) < max(workers, 1L)) {
+      job <- parallel::mcparallel(fun(nxt), silent = TRUE)
+      pid <- as.character(job$pid)
+      jobs[[pid]] <- job; index[[pid]] <- nxt; started[[pid]] <- Sys.time()
+      nxt <- nxt + 1L
+    }
+    done <- parallel::mccollect(unname(jobs), wait = FALSE, timeout = 0.2)
+    for (pid in intersect(names(done), names(jobs))) {
+      if (!inherits(done[[pid]], "try-error") && !is.null(done[[pid]])) out[[index[[pid]]]] <- done[[pid]]
+      jobs[[pid]] <- NULL
+    }
+    now <- Sys.time()
+    for (pid in names(jobs)) {
+      if (as.numeric(now - started[[pid]], units = "secs") > timeout_secs) {
+        .kill_process_tree(pid)
+        jobs[[pid]] <- NULL
+      }
+    }
+  }
+  out
 }
 
 #' Kill a process and every descendant it has forked
@@ -3370,6 +3475,7 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
     return(!retry_failed && (is.null(result$datasets) || identical(result$datasets, datasets)))
   }
   if (is.null(result$fit) && !isTRUE(result$skipped)) return(FALSE)
+  if (isTRUE(result$timed_out) && retry_failed) return(FALSE)
   identical(result$datasets, datasets)
 }
 
@@ -3378,6 +3484,37 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
 .run_is_current <- function(stored, run_key) {
   !is.null(stored) && identical(stored$run_key, run_key) &&
     (!is.null(stored$fit) || isTRUE(stored$skipped) || isTRUE(stored$identical_likelihood))
+}
+
+# Datasets of the `with_sensitivity` analysis, the headline plus the pathogen's
+# entries in datasets_sensitivity. NULL if there are none or no headline.
+.with_sensitivity_datasets <- function(headline, pathogen,
+                                       sensitivity = datasets_sensitivity[[pathogen]]) {
+  if (is.null(headline) || length(sensitivity) == 0L) return(NULL)
+  clash <- intersect(names(headline), names(sensitivity))
+  if (length(clash) > 0L)
+    stop("Sensitivity datasets reuse names of the main corpus for ", pathogen, ": ",
+         paste(clash, collapse = ", "), call. = FALSE)
+  c(headline, sensitivity)
+}
+
+# Are generalised gamma checks needed? Not if the datasets kept by the other
+# families already fail its gate, since it is then not fitted in the headline.
+.gg_checks_needed <- function(datasets, kept_other) {
+  base <- .common_filtered_datasets(datasets, kept_other[setdiff(names(kept_other), "gengamma")])
+  is.null(base) || (length(base) > 0L && should_attempt_gg(base, verbose = FALSE))
+}
+
+# Order in which to start fits, the most expensive first, so that the run does
+# not end with a few long fits and idle cores. Weights are rough core-seconds
+# per dataset.
+.longest_first <- function(tasks) {
+  weight <- c(lognormal = 4, weibull = 6, burr = 10, gengamma = 12, gamma = 20)
+  cost <- vapply(tasks, function(task) {
+    w <- weight[task$dist_name]
+    (if (is.na(w)) 10 else w) * length(task$datasets)
+  }, numeric(1))
+  order(-cost, seq_along(tasks))
 }
 
 # The one set of datasets every family is fitted to in the headline analysis,
@@ -3396,10 +3533,16 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
   if (is.null(with_gg) || gg_fitted(with_gg)) with_gg else base
 }
 
+# Raise this whenever a rule in pre_inference_checks() changes, so that results
+# cached under the old rule are not reused.
+.CHECKS_VERSION <- 3L
+
 # Do cached pre_inference_checks() results belong to these input datasets?
-# Results without a mom_consistency table come from a check that failed.
+# Results without a mom_consistency table come from a check that failed. With
+# `model_md5`, the Stan model and the check rules must also be the current ones.
 .checks_are_current <- function(checks, datasets, model_md5 = NULL) {
-  if (!is.null(model_md5) && !identical(checks$model_md5, model_md5)) return(FALSE)
+  if (!is.null(model_md5) && (!identical(checks$model_md5, model_md5) ||
+                              !identical(checks$checks_version, .CHECKS_VERSION))) return(FALSE)
   mom <- checks$mom_consistency
   if (is.null(mom) || !setequal(mom$dataset, names(datasets))) return(FALSE)
   if (!is.null(checks$input_datasets)) return(identical(checks$input_datasets, datasets))
@@ -3438,7 +3581,8 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
 #'   use for this task - the caller decides hierarchical vs. shared-phi per
 #'   family, see `analysis/main_analysis.R`'s `SHARED_PHI_FAMILIES`),
 #'   `output_file` (path to save this task's result to, replacing any existing
-#'   file), and optionally `model_md5` (stored with the result).
+#'   file), and optionally `model_md5` (stored with the result) and
+#'   `timeout_secs` (this task's own time limit).
 #' @param chains_per_fit Chains used within each individual fit (passed to
 #'   [fit_with_escalation()] tiers implicitly - currently fixed at 4 within
 #'   that function; this argument only affects the core-budget arithmetic
@@ -3459,13 +3603,16 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
 #'   combined), default 5400 (90 min). Guards against a chain wandering into
 #'   a genuinely slow numerical region and grinding forever without
 #'   erroring. Past this, the task is killed and recorded with
-#'   `error = "timed out after <n>s"`.
+#'   `error = "timed out after <n>s"`, or, if a tier had finished, with that
+#'   tier's fit and `timed_out = TRUE`.
+#' @param init Passed to [fit_with_escalation()]. The default `"prior"` starts
+#'   chains near the prior means.
 #' @return Invisibly, a character vector of the `output_file` paths written
 #'   (some may be missing if a task errored - check before merging).
 #' @export
 fit_corpus_parallel <- function(tasks, chains_per_fit = 4, reserve_cores = 4,
                                   rhat_target = 1.05, on_complete = NULL,
-                                  task_timeout_secs = 90 * 60) {
+                                  task_timeout_secs = 90 * 60, init = "prior") {
   total_cores <- parallel::detectCores()
   if (is.na(total_cores)) {
     message("fit_corpus_parallel: core count unknown, running one fit at a time.")
@@ -3485,6 +3632,8 @@ fit_corpus_parallel <- function(tasks, chains_per_fit = 4, reserve_cores = 4,
     invisible(result)
   }
 
+  timeout_of <- function(task) if (is.null(task$timeout_secs)) task_timeout_secs else task$timeout_secs
+
   run_task <- function(task) {
     dist_type <- c(lognormal = 1L, gamma = 2L, weibull = 3L, burr = 4L, gengamma = 5L)[[task$dist_name]]
     stan_data <- tryCatch(
@@ -3494,17 +3643,24 @@ fit_corpus_parallel <- function(tasks, chains_per_fit = 4, reserve_cores = 4,
     if (is.null(stan_data)) { save_error(task, "prepare_stan_data failed"); return(invisible(NULL)) }
     stan_data <- update_phi_prior(stan_data, task$datasets)
 
+    t0 <- Sys.time()
+    pack <- function(res, ...) {
+      list(fit = res$fit, stan_data = stan_data, datasets = task$datasets, tier = res$tier_label,
+           max_rhat = res$max_rhat, divergences = res$divergences, converged = res$converged,
+           runtime_secs = as.numeric(Sys.time() - t0, units = "secs"), model_md5 = task$model_md5,
+           tiers_tried = res$tiers_tried, stopped = res$stopped, ...)
+    }
+    # The best tier so far is kept on disk, so a timeout does not lose it.
+    partial_file <- paste0(task$output_file, ".partial")
     res <- tryCatch(
-      fit_with_escalation(stan_data, task$stan_model, rhat_target = rhat_target, verbose = TRUE),
+      fit_with_escalation(stan_data, task$stan_model, rhat_target = rhat_target, verbose = TRUE,
+                          init = init, time_budget_secs = timeout_of(task),
+                          on_tier = function(best) .save_rds_atomic(pack(best, timed_out = TRUE), partial_file)),
       error = function(e) { message("  [", task$label, "] fit_with_escalation failed: ", conditionMessage(e)); NULL }
     )
     if (is.null(res)) { save_error(task, "fit_with_escalation failed"); return(invisible(NULL)) }
-    .save_rds_atomic(
-      list(fit = res$fit, stan_data = stan_data, datasets = task$datasets, tier = res$tier_label,
-           max_rhat = res$max_rhat, divergences = res$divergences, converged = res$converged,
-           runtime_secs = res$runtime_secs, model_md5 = task$model_md5),
-      task$output_file
-    )
+    .save_rds_atomic(pack(res), task$output_file)
+    unlink(partial_file)
     invisible(NULL)
   }
 
@@ -3517,7 +3673,7 @@ fit_corpus_parallel <- function(tasks, chains_per_fit = 4, reserve_cores = 4,
     task <- pending[[1]]
     pending <<- pending[-1]
     # An older result must not be mistaken for this run's if the task dies.
-    unlink(c(task$output_file, Sys.glob(paste0(task$output_file, ".tmp*"))))
+    unlink(c(task$output_file, Sys.glob(paste0(task$output_file, c(".tmp*", ".partial*")))))
     job <- parallel::mcparallel(run_task(task), silent = TRUE)
     pid <- as.character(job$pid)
     in_flight[[pid]]  <<- task
@@ -3556,17 +3712,24 @@ fit_corpus_parallel <- function(tasks, chains_per_fit = 4, reserve_cores = 4,
     # own, so this is the only thing that reclaims the slot (see
     # @param task_timeout_secs above for why this is necessary at all).
     now <- Sys.time()
-    timed_out <- Filter(function(pid) as.numeric(now - started_at[[pid]], units = "secs") > task_timeout_secs,
-                         names(in_flight))
+    timed_out <- Filter(function(pid) as.numeric(now - started_at[[pid]], units = "secs") >
+                          timeout_of(in_flight[[pid]]), names(in_flight))
     for (pid in timed_out) {
       task <- in_flight[[pid]]
       killed <- .kill_process_tree(pid)
       message(sprintf("  [fit_corpus_parallel] TIMEOUT after %.0fs, killed pid %s and %d descendant(s): %s",
-                       task_timeout_secs, pid, length(killed) - 1L, task$label))
-      unlink(Sys.glob(paste0(task$output_file, ".tmp*")))
-      # The task may have finished saving just before it was killed.
-      result <- if (file.exists(task$output_file)) .read_rds_safe(task$output_file) else
-        save_error(task, sprintf("timed out after %ds", as.integer(task_timeout_secs)))
+                       timeout_of(task), pid, length(killed) - 1L, task$label))
+      unlink(Sys.glob(paste0(task$output_file, c(".tmp*", ".partial.tmp*"))))
+      # The task may have finished saving just before it was killed. Failing
+      # that, the best tier it completed is kept and marked as timed out.
+      partial_file <- paste0(task$output_file, ".partial")
+      result <- if (file.exists(task$output_file)) {
+        .read_rds_safe(task$output_file)
+      } else if (file.exists(partial_file) && file.rename(partial_file, task$output_file)) {
+        .read_rds_safe(task$output_file)
+      } else {
+        save_error(task, sprintf("timed out after %ds", as.integer(timeout_of(task))))
+      }
       finish_task(pid, result)
     }
 
@@ -4768,7 +4931,8 @@ generate_hierarchical_data_mixed <- function(n_datasets,
       n_panels_stat1[d] <- 24L; n_panels_stat2[d] <- 24L; n_panels_stat3[d] <- 24L
     }
   }
-  n_panels_joint <- .joint_panel_counts(n_panels_stat1, n_panels_stat2, n_panels_stat3)
+  n_panels_joint <- if (dist_type_int == 2L) .joint_panel_counts(rep(24L, n_datasets), rep(24L, n_datasets), rep(24L, n_datasets))
+                    else .joint_panel_counts(n_panels_stat1, n_panels_stat2, n_panels_stat3)
 
   list(
     true_params = list(

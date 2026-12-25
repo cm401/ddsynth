@@ -10,7 +10,8 @@ fit_corpus_parallel(
   reserve_cores = 4,
   rhat_target = 1.05,
   on_complete = NULL,
-  task_timeout_secs = 90 * 60
+  task_timeout_secs = 90 * 60,
+  init = "prior"
 )
 }
 \arguments{
@@ -21,7 +22,8 @@ fit_corpus_parallel(
 use for this task - the caller decides hierarchical vs. shared-phi per
 family, see \code{analysis/main_analysis.R}'s \code{SHARED_PHI_FAMILIES}),
 \code{output_file} (path to save this task's result to, replacing any existing
-file), and optionally \code{model_md5} (stored with the result).}
+file), and optionally \code{model_md5} (stored with the result) and
+\code{timeout_secs} (this task's own time limit).}
 
 \item{chains_per_fit}{Chains used within each individual fit (passed to
 \code{\link[=fit_with_escalation]{fit_with_escalation()}} tiers implicitly - currently fixed at 4 within
@@ -47,7 +49,11 @@ are caught and reported, not allowed to take down the whole run.}
 combined), default 5400 (90 min). Guards against a chain wandering into
 a genuinely slow numerical region and grinding forever without
 erroring. Past this, the task is killed and recorded with
-\code{error = "timed out after <n>s"}.}
+\code{error = "timed out after <n>s"}, or, if a tier had finished, with that
+tier's fit and \code{timed_out = TRUE}.}
+
+\item{init}{Passed to \code{\link[=fit_with_escalation]{fit_with_escalation()}}. The default \code{"prior"} starts
+chains near the prior means.}
 }
 \value{
 Invisibly, a character vector of the \code{output_file} paths written

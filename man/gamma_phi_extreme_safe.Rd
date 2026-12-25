@@ -21,8 +21,7 @@ pathogen/analysis (no fallback model exists, unlike Burr XII's
 \code{\link[=burr_phid_reliable]{burr_phid_reliable()}}).
 }
 \description{
-An extreme method-of-moments-implied gamma shape (often a small-n
-\code{(max-min)/4} artifact) can drive NUTS into Stan's slow
+An extreme method-of-moments-implied gamma shape can drive NUTS into Stan's slow
 \code{grad_reg_lower_inc_gamma} series during warmup, hanging for hours
 without erroring. Not caught by \code{pre_inference_checks()}'s lognormal-proxy
 filter.

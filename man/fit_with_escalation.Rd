@@ -10,7 +10,9 @@ fit_with_escalation(
   rhat_target = 1.05,
   seed = 123,
   init = NULL,
-  verbose = TRUE
+  verbose = TRUE,
+  time_budget_secs = Inf,
+  on_tier = NULL
 )
 }
 \arguments{
@@ -24,16 +26,24 @@ matching the target agreed for the point 1/4 checkpoint run.}
 \item{seed}{Passed to every tier for reproducibility.}
 
 \item{init}{Optional init argument passed to every tier (e.g.
-\code{make_stan_init_fn(stan_data)}); default \code{NULL} uses Stan's own default.}
+\code{make_stan_init_fn(stan_data)}); default \code{NULL} uses Stan's own default.
+\code{"prior"} starts each chain near the prior means (\code{.prior_inits()}).}
 
 \item{verbose}{If \code{TRUE} (default), reports which tier was used and why.}
+
+\item{time_budget_secs}{A further tier is not started if it cannot finish
+within this many seconds in total, judged from the time the last tier took.}
+
+\item{on_tier}{Optional \verb{function(best)}, called after each tier that did not
+converge with the best result so far, e.g. to save it.}
 }
 \value{
 A list: \code{fit} (the \code{stanfit} object from whichever tier
 succeeded, or the last tier tried if none converged), \code{tier} (integer,
 which tier succeeded or was last attempted), \code{max_rhat}, \code{divergences},
-\code{converged} (logical), and \code{runtime_secs} (total across all tiers
-attempted).
+\code{converged} (logical), \code{runtime_secs} (total across all tiers
+attempted), \code{tiers_tried} (diagnostics and seconds of every tier run) and
+\code{stopped} (\code{"time budget"} if the ladder ended early, else \code{NULL}).
 }
 \description{
 Tries a sequence of increasingly conservative sampling settings, stopping

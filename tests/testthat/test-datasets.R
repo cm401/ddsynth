@@ -15,7 +15,10 @@
     has_freq4 <- !is.null(d$freq_value) && !is.null(d$freq_count)
     has_freq5 <- !is.null(d$freq_lower) && !is.null(d$freq_upper) &&
                  !is.null(d$freq_count)
-    expect_true(has_range || has_iqr || has_mean || has_freq4 || has_freq5,
+    has_line  <- !is.null(d$expo_lower) && !is.null(d$expo_upper) &&
+                 !is.null(d$event_lower) && !is.null(d$event_upper) &&
+                 !is.null(d$freq_count)
+    expect_true(has_range || has_iqr || has_mean || has_freq4 || has_freq5 || has_line,
                 info = paste(ds_name, nm, "has no recognised format"))
   }
 }
@@ -29,12 +32,12 @@
 }
 
 # ---------------------------------------------------------------------------
-# datasets_Nipah (11 entries)
+# datasets_Nipah (8 entries)
 # ---------------------------------------------------------------------------
 
-test_that("datasets_Nipah is a named list with 11 entries", {
+test_that("datasets_Nipah is a named list with 8 entries", {
   expect_type(datasets_Nipah, "list")
-  expect_equal(length(datasets_Nipah), 11L)
+  expect_equal(length(datasets_Nipah), 8L)
 })
 
 test_that("every datasets_Nipah entry has a recognised summary-stat format", {
@@ -42,7 +45,7 @@ test_that("every datasets_Nipah entry has a recognised summary-stat format", {
 })
 
 test_that("datasets_Nipah round-trips through prepare_stan_data_from_datasets", {
-  .round_trip(datasets_Nipah, 11L, "datasets_Nipah")
+  .round_trip(datasets_Nipah, 8L, "datasets_Nipah")
 })
 
 # ---------------------------------------------------------------------------
@@ -375,4 +378,56 @@ test_that("datasets_typhoid has no exact duplicate datasets", {
   strip <- function(d) d[intersect(names(d), c("freq_value", "freq_lower", "freq_upper", "freq_count",
                                                "median", "Q1", "Q3", "min", "max", "mean", "sd", "n"))]
   expect_false(any(duplicated(lapply(unname(datasets_typhoid), strip))))
+})
+
+test_that("Nipah line lists hold the published cases", {
+  n <- vapply(datasets_Nipah[c("d5", "d6", "d8")], function(d) sum(d$freq_count), numeric(1))
+  expect_equal(unname(n), c(20, 33, 42))
+  sd <- prepare_stan_data_from_datasets(datasets_Nipah)
+  expect_equal(sum(sd$n_obs), 146)
+  expect_equal(as.integer(sd$summary_type), c(1L, 1L, 4L, 1L, 6L, 6L, 4L, 6L))
+  expect_true(all(sd$resolution == 1))   # half-day window edges are not a finer resolution
+  # single-day exposures in Figure S1 give the delays of Figure S2
+  single <- function(d) (d$event_lower - d$expo_lower)[d$expo_lower == d$expo_upper]
+  expect_equal(sort(unlist(lapply(datasets_Nipah[c("d5", "d6")], single), use.names = FALSE)),
+               c(6, 7, 8, 8, 8, 9, 9, 11, 12, 12, 14))
+})
+
+test_that(".exposure_days() widens windows but not single days, and stops at onset", {
+  d <- .exposure_days(first = c(1, 3, 2), last = c(4, 3, 9), onset = c(8, 9, 9))
+  expect_equal(d$expo_lower, c(0.5, 3, 1.5))
+  expect_equal(d$expo_upper, c(4.5, 3, 9))
+  expect_equal(d$event_lower, d$event_upper)
+  expect_equal(d$freq_count, rep(1, 3))
+})
+
+# ---------------------------------------------------------------------------
+# Sensitivity-only datasets
+# ---------------------------------------------------------------------------
+
+test_that("sensitivity datasets are complete, usable and kept out of the corpus", {
+  corpus <- mget(setdiff(grep("^datasets_", ls(asNamespace("ddsynth")), value = TRUE),
+                         "datasets_sensitivity"), envir = asNamespace("ddsynth"))
+  corpus_sources <- unlist(lapply(corpus, function(p) lapply(p, `[[`, "source")))
+  for (p in names(datasets_sensitivity)) {
+    ds <- datasets_sensitivity[[p]]
+    .check_recognised(ds, p)
+    .round_trip(ds, length(ds), p)
+    expect_match(names(ds), "^s[0-9]+$")
+    for (d in ds) {
+      expect_gt(length(d$sensitivity), 0)
+      expect_true(all(d$sensitivity %in% names(.SENSITIVITY_REASONS)))
+      expect_true(nzchar(d$note) && nzchar(d$source) && nzchar(d$country))
+      expect_false(d$source %in% corpus_sources)
+    }
+  }
+  expect_true(all(vapply(corpus, function(p) all(vapply(p, function(d) is.null(d$sensitivity), TRUE)), TRUE)))
+})
+
+test_that("the with_sensitivity analysis is the headline plus the pathogen's entries", {
+  head_ds <- datasets_Nipah[c("d1", "d3")]
+  expect_named(.with_sensitivity_datasets(head_ds, "Nipah"), c("d1", "d3", "s1"))
+  expect_null(.with_sensitivity_datasets(head_ds, "MVD"))
+  expect_null(.with_sensitivity_datasets(NULL, "Nipah"))
+  expect_error(.with_sensitivity_datasets(head_ds, "Nipah", list(d1 = head_ds$d1)), "reuse names")
 })

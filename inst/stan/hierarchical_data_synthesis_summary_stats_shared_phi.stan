@@ -183,8 +183,7 @@ functions {
   // that magnitude (around -450 in the case tested). A narrower box (finer
   // resolution) is strictly easier to resolve, since the accuracy problem is
   // driven by the box being wide relative to the order statistic's SE.
-  real order_stat_rounded_loglik_fun(real v, int n, real k, int dist_type, real loc, real phi, real kappa, real resolution) {
-    int n_panels = 24;
+  real order_stat_rounded_loglik_fun(real v, int n, real k, int dist_type, real loc, real phi, real kappa, real resolution, int n_panels) {
     array[7] real t = {-0.9491079123427585, -0.7415311855993945,
                        -0.4058451513773832,  0.0,
                         0.4058451513773832,  0.7415311855993945,
@@ -458,6 +457,12 @@ data {
   // Ignored for summary_type 3 (populate with 1, unused).
   array[n_datasets] real<lower=0> resolution;
 
+  // Panel counts for order_stat_rounded_loglik_fun (summary_type 1 and 2), from
+  // .order_stat_n_panels() in R/utils.R. See POINT1_LIKELIHOOD_MATHS.md Part F.
+  array[n_datasets] int<lower=1> n_panels_stat1;
+  array[n_datasets] int<lower=1> n_panels_stat2;
+  array[n_datasets] int<lower=1> n_panels_stat3;
+
   // --- Frequency table data for summary_type == 4 ---
   // All datasets' frequency tables are stored in flat arrays.
   // For dataset d, its entries occupy indices freq_start[d] .. freq_start[d] + freq_len[d] - 1.
@@ -611,20 +616,20 @@ model {
 
     if (summary_type[d] == 1) {  // median + range (min, max), rounded to `resolution[d]`
       real k_median = (n + 1) / 2.0;
-      target += order_stat_rounded_loglik_fun(obs_stat1[d], n, k_median, dist_type, loc, phi, kappa, resolution[d]);
-      target += order_stat_rounded_loglik_fun(obs_stat2[d], n, 1, dist_type, loc, phi, kappa, resolution[d]);
-      target += order_stat_rounded_loglik_fun(obs_stat3[d], n, n, dist_type, loc, phi, kappa, resolution[d]);
+      target += order_stat_rounded_loglik_fun(obs_stat1[d], n, k_median, dist_type, loc, phi, kappa, resolution[d], n_panels_stat1[d]);
+      target += order_stat_rounded_loglik_fun(obs_stat2[d], n, 1, dist_type, loc, phi, kappa, resolution[d], n_panels_stat2[d]);
+      target += order_stat_rounded_loglik_fun(obs_stat3[d], n, n, dist_type, loc, phi, kappa, resolution[d], n_panels_stat3[d]);
     }
 
     else if (summary_type[d] == 2) {  // median + IQR (q25, q75), rounded to `resolution[d]`
       real k_median = (n + 1) / 2.0;
-      target += order_stat_rounded_loglik_fun(obs_stat1[d], n, k_median, dist_type, loc, phi, kappa, resolution[d]);
+      target += order_stat_rounded_loglik_fun(obs_stat1[d], n, k_median, dist_type, loc, phi, kappa, resolution[d], n_panels_stat1[d]);
 
       real k_q25 = fmax((n + 1) / 4.0, 1);
-      target += order_stat_rounded_loglik_fun(obs_stat2[d], n, k_q25, dist_type, loc, phi, kappa, resolution[d]);
+      target += order_stat_rounded_loglik_fun(obs_stat2[d], n, k_q25, dist_type, loc, phi, kappa, resolution[d], n_panels_stat2[d]);
 
       real k_q75 = fmin(3 * (n + 1) / 4.0, n);
-      target += order_stat_rounded_loglik_fun(obs_stat3[d], n, k_q75, dist_type, loc, phi, kappa, resolution[d]);
+      target += order_stat_rounded_loglik_fun(obs_stat3[d], n, k_q75, dist_type, loc, phi, kappa, resolution[d], n_panels_stat3[d]);
     }
 
     else if (summary_type[d] == 3) {  // mean + sd
@@ -1015,18 +1020,18 @@ generated quantities {
 
       if (summary_type[d] == 1) {  // median + range
         real k_median = (n + 1) / 2.0;
-        log_lik[idx]     = order_stat_rounded_loglik_fun(obs_stat1[d], n, k_median, dist_type, loc, phi, kappa, resolution[d]);
-        log_lik[idx + 1] = order_stat_rounded_loglik_fun(obs_stat2[d], n, 1,        dist_type, loc, phi, kappa, resolution[d]);
-        log_lik[idx + 2] = order_stat_rounded_loglik_fun(obs_stat3[d], n, n,        dist_type, loc, phi, kappa, resolution[d]);
+        log_lik[idx]     = order_stat_rounded_loglik_fun(obs_stat1[d], n, k_median, dist_type, loc, phi, kappa, resolution[d], n_panels_stat1[d]);
+        log_lik[idx + 1] = order_stat_rounded_loglik_fun(obs_stat2[d], n, 1,        dist_type, loc, phi, kappa, resolution[d], n_panels_stat2[d]);
+        log_lik[idx + 2] = order_stat_rounded_loglik_fun(obs_stat3[d], n, n,        dist_type, loc, phi, kappa, resolution[d], n_panels_stat3[d]);
 
       } else if (summary_type[d] == 2) {  // median + IQR
         real k_median = (n + 1) / 2.0;
         real k_q25    = fmax((n + 1) / 4.0, 1);
         real k_q75    = fmin(3 * (n + 1) / 4.0, n);
 
-        log_lik[idx]     = order_stat_rounded_loglik_fun(obs_stat1[d], n, k_median, dist_type, loc, phi, kappa, resolution[d]);
-        log_lik[idx + 1] = order_stat_rounded_loglik_fun(obs_stat2[d], n, k_q25,   dist_type, loc, phi, kappa, resolution[d]);
-        log_lik[idx + 2] = order_stat_rounded_loglik_fun(obs_stat3[d], n, k_q75,   dist_type, loc, phi, kappa, resolution[d]);
+        log_lik[idx]     = order_stat_rounded_loglik_fun(obs_stat1[d], n, k_median, dist_type, loc, phi, kappa, resolution[d], n_panels_stat1[d]);
+        log_lik[idx + 1] = order_stat_rounded_loglik_fun(obs_stat2[d], n, k_q25,   dist_type, loc, phi, kappa, resolution[d], n_panels_stat2[d]);
+        log_lik[idx + 2] = order_stat_rounded_loglik_fun(obs_stat3[d], n, k_q75,   dist_type, loc, phi, kappa, resolution[d], n_panels_stat3[d]);
 
       } else if (summary_type[d] == 3) {  // mean + sd (see model block for derivation)
         real mean_d;

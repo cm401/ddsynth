@@ -454,7 +454,7 @@ data {
   // order_stat_rounded_loglik_fun (summary_type 1/2 only elsewhere; ignored,
   // but must still be present, for other summary types). Computed in
   // R/utils.R's .order_stat_n_panels(); see POINT1_LIKELIHOOD_MATHS.md Part
-  // G. Family 2 (gamma) always gets 24 here (no adaptive reduction).
+  // G.
   array[n_datasets] int<lower=1> n_panels_stat1;
   array[n_datasets] int<lower=1> n_panels_stat2;
   array[n_datasets] int<lower=1> n_panels_stat3;
