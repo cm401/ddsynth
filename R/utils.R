@@ -515,8 +515,8 @@ detect_resolution <- function(exact_vals, risky_vals = numeric(0), tol = 1e-6) {
     }
     hour_res <- if (!is.na(coarsest_den) && coarsest_den %in% c(8, 12, 24)) 1 / coarsest_den else NA_real_
     dec_res  <- decimal_precision(risky_vals)
-    # 1dp, or all on a halves/thirds/quarters/sixths grid: too easily an
-    # interpolation artifact (e.g. a quartile of 1.25 from whole-day data)
+    # Values with 1dp, or on a halves, thirds, quarters or sixths grid, may be
+    # interpolation artifacts (e.g. a quartile of 1.25 from whole-day data)
     if (!is.na(dec_res) && (dec_res > 0.01 || !is.na(coarsest_den))) dec_res <- NA_real_
     candidates <- c(hour_res, dec_res)
     candidates <- candidates[!is.na(candidates)]
@@ -637,7 +637,7 @@ dataset_format_group <- function(d) {
 #'   are the prior SDs of the covariate effects.
 #' @param loc_covariates,disp_covariates Optional study-level covariates on
 #'   location and on log dispersion, as a numeric vector or matrix with one
-#'   row per dataset. `NULL` (default) fits the model without covariates.
+#'   row per dataset, in the same order (checked if named). `NULL` (default) fits the model without covariates.
 #'   Dispersion covariates need per-study dispersion, so they are not
 #'   available for gamma.
 #'
@@ -750,8 +750,8 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
 
   n_datasets <- length(datasets)
 
-  X_loc  <- .covariate_matrix(loc_covariates, n_datasets, "loc_covariates")
-  X_disp <- .covariate_matrix(disp_covariates, n_datasets, "disp_covariates")
+  X_loc  <- .covariate_matrix(loc_covariates, n_datasets, "loc_covariates", names(datasets))
+  X_disp <- .covariate_matrix(disp_covariates, n_datasets, "disp_covariates", names(datasets))
   if (dist_type == 2 && ncol(X_disp) > 0) {
     stop("'disp_covariates' cannot be used with gamma, which has one shared phi.",
          call. = FALSE)
@@ -1116,15 +1116,21 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
 
 # Validate covariates and return a matrix with one row per dataset (zero
 # columns for NULL).
-.covariate_matrix <- function(x, n_datasets, arg) {
+.covariate_matrix <- function(x, n_datasets, arg, dataset_names = NULL) {
   if (is.null(x)) return(matrix(numeric(0), nrow = n_datasets, ncol = 0L))
   if (is.data.frame(x) || !(is.numeric(x) || is.logical(x))) {
     stop("'", arg, "' must be a numeric vector or matrix.", call. = FALSE)
   }
-  x <- unname(as.matrix(x)) + 0
+  x <- as.matrix(x)
+  x_names <- rownames(x)
+  x <- unname(x) + 0
   if (nrow(x) != n_datasets) {
     stop("'", arg, "' must have one row per dataset (", n_datasets, "), not ",
          nrow(x), ".", call. = FALSE)
+  }
+  if (!is.null(x_names) && !is.null(dataset_names) && !identical(x_names, dataset_names)) {
+    stop("The names of '", arg, "' must match the dataset names, in the same order.",
+         call. = FALSE)
   }
   if (!all(is.finite(x))) stop("'", arg, "' must not contain missing values.", call. = FALSE)
   x
@@ -3201,6 +3207,11 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
   )
 
   stan_data <- ensure_covariate_fields(stan_data)
+  # rstan drops unused data silently, so the effect would just go missing
+  if (stan_data$n_cov_disp > 0 && !grepl("gamma_disp", stan_model@model_code, fixed = TRUE)) {
+    stop("This Stan model has one shared phi and cannot use dispersion covariates.",
+         call. = FALSE)
+  }
   t_total0 <- Sys.time()
   result <- NULL
   best <- NULL   # best-so-far by (max_rhat, div_rate), in case no tier fully converges

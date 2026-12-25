@@ -26,5 +26,6 @@ Designed for use with the type-7 temporal diagnostic functions below.
 By default the draws follow the same rule as
 \code{\link[=compute_predictive_cdf]{compute_predictive_cdf()}}. With fewer than 5 datasets the population
 parameters are not identified, so the mean of the study-level parameters
-is used (for a single line list, that study's own parameters).
+is used (for a single line list, that study's own parameters). Models with
+covariates need \code{dataset}, as there is no single population value.
 }

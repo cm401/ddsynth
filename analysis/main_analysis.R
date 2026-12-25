@@ -319,7 +319,7 @@ SHARED_PHI_FAMILIES    <- c("gamma")
   if (OLD_MODEL_FITS != "stop" || length(labels) == 0) return(invisible())
   stop(length(labels), " stored fit(s) came from a different version of the Stan model, e.g. ",
        paste(utils::head(labels, 5), collapse = ", "), ". Set OLD_MODEL_FITS to \"refit\" to ",
-       "replace them or \"keep\" to reuse them. No fits were run or replaced.",
+       "replace them or \"keep\" to reuse them. Nothing was fitted.",
        call. = FALSE)
 }
 
@@ -344,6 +344,18 @@ all_results <- if (file.exists(OUTPUT_FILE)) {
 } else {
   list()
 }
+
+# Checked before FORCE_RERUN deletes anything, and before the slow checks.
+# Pathogens in FORCE_RERUN are refitted anyway, so their old fits do not count.
+.stop_if_old_fits(unlist(lapply(
+  setdiff(intersect(names(all_results), names(pathogen_registry)), FORCE_RERUN),
+  function(p) lapply(names(all_results[[p]]), function(a) {
+    old <- vapply(all_results[[p]][[a]], function(r) {
+      !is.null(r$fit) && !isTRUE(r$model_md5 %in% .model_md5)
+    }, logical(1))
+    if (any(old)) paste(p, a, names(which(old)), sep = "/")
+  })
+)))
 
 # Wipe stored results for any pathogen listed in FORCE_RERUN so it is
 # re-processed from scratch.
@@ -373,16 +385,6 @@ if (length(FORCE_RERUN) > 0) {
     }
   }
 }
-
-# Checked here too so that a run about to stop does not first repeat the checks
-.stop_if_old_fits(unlist(lapply(intersect(names(all_results), names(pathogen_registry)), function(p) {
-  lapply(names(all_results[[p]]), function(a) {
-    old <- vapply(all_results[[p]][[a]], function(r) {
-      !is.null(r$fit) && !isTRUE(r$model_md5 %in% .model_md5)
-    }, logical(1))
-    if (any(old)) paste(p, a, names(which(old)), sep = "/")
-  })
-})))
 
 
 # ── 8. Build the analysis table for every pathogen, and one global task list ─

@@ -31,6 +31,19 @@ test_that("invalid covariates are rejected", {
   expect_equal(prep(dist_type = 2, loc_covariates = c(1, 1, 0))$n_cov_loc, 1L)
 })
 
+test_that("named covariates must follow the dataset order", {
+  x <- c(d1 = 1, d2 = 1, d3 = 0)
+  expect_equal(prep(loc_covariates = x)$X_loc, matrix(c(1, 1, 0)))
+  expect_error(prep(loc_covariates = x[3:1]), "same order")
+  expect_error(prep(disp_covariates = cbind(x[3:1])), "same order")
+})
+
+test_that("shared-phi models refuse dispersion covariates", {
+  shared <- methods::new("stanmodel", model_code = "vector[n_cov_loc] beta_loc;")
+  sd <- prep(dist_type = 4, disp_covariates = c(1, 1, 0))
+  expect_error(fit_with_escalation(sd, shared, verbose = FALSE), "dispersion covariates")
+})
+
 test_that("covariate prior SDs can be overridden", {
   sd <- prep(custom_priors = list(beta_loc_sd = 0.25))
   expect_equal(c(sd$beta_loc_sd, sd$gamma_disp_sd), c(0.25, 0.5))

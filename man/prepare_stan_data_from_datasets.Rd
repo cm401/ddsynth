@@ -75,7 +75,7 @@ are the prior SDs of the covariate effects.}
 
 \item{loc_covariates, disp_covariates}{Optional study-level covariates on
 location and on log dispersion, as a numeric vector or matrix with one
-row per dataset. \code{NULL} (default) fits the model without covariates.
+row per dataset, in the same order (checked if named). \code{NULL} (default) fits the model without covariates.
 Dispersion covariates need per-study dispersion, so they are not
 available for gamma.}
 }

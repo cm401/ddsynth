@@ -1215,7 +1215,8 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
     loo_list <- .pathogen_family_loo_list(dist_results)
     if (length(loo_list) == 0L) next
 
-    result[[pathogen]] <- .stacking_weights_safe(loo_list, context = pathogen)
+    w <- .stacking_weights_safe(loo_list, context = pathogen)
+    if (!anyNA(w)) result[[pathogen]] <- w
   }
 
   result
@@ -1308,11 +1309,14 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
 .stacking_weights_safe <- function(loo_list, context = "") {
   if (length(loo_list) == 1L) return(setNames(1.0, names(loo_list)))
 
-  # Weights compare models observation by observation, so the counts must match
+  # Weights compare models observation by observation, so the counts must match.
+  # NA weights keep one affected pathogen from stopping the others.
   n_point <- vapply(loo_list, function(lo) nrow(lo$pointwise), integer(1))
   if (length(unique(n_point)) > 1L) {
-    stop("Cannot weight models with different numbers of log_lik terms (",
-         paste(names(n_point), n_point, sep = " = ", collapse = ", "), ").", call. = FALSE)
+    warning("No model weights for ", context, ", the models have different numbers of ",
+            "log_lik terms (", paste(names(n_point), n_point, sep = " = ", collapse = ", "),
+            ").", call. = FALSE)
+    return(setNames(rep(NA_real_, length(loo_list)), names(loo_list)))
   }
 
   w <- tryCatch({
@@ -2078,7 +2082,8 @@ plot_simulation_study_sens_figure <- function(summary_res, base_size = 9) {
 #' By default the draws follow the same rule as
 #' [compute_predictive_cdf()]. With fewer than 5 datasets the population
 #' parameters are not identified, so the mean of the study-level parameters
-#' is used (for a single line list, that study's own parameters).
+#' is used (for a single line list, that study's own parameters). Models with
+#' covariates need `dataset`, as there is no single population value.
 #'
 #' @param fit       A \code{stanfit} object returned by \code{rstan::sampling()}.
 #' @param stan_data The Stan data list passed to fit (needed for \code{dist_type}).
@@ -2090,6 +2095,10 @@ extract_posterior_draws <- function(fit, stan_data, dataset = NULL) {
   draws <- rstan::extract(fit)
   loc_d <- draws[["loc_d"]]
   phi_d <- draws[["phi_d"]]   # NULL for the shared-phi models
+  if (is.null(dataset) && length(draws[["beta_loc"]]) + length(draws[["gamma_disp"]]) > 0) {
+    stop("This model has covariates, so choose one study with 'dataset' or use ",
+         "compute_predictive_cdf() with 'x_new'.", call. = FALSE)
+  }
   if (!is.null(dataset)) {
     loc_d <- loc_d[, dataset, drop = FALSE]
     if (!is.null(phi_d)) phi_d <- phi_d[, dataset, drop = FALSE]
