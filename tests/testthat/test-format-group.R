@@ -60,6 +60,8 @@ test_that("line lists are individual-level and win over a bare min and max", {
   ll <- list(expo_lower = 0, expo_upper = 2, event_lower = 5, event_upper = 6, freq_count = 1)
   expect_equal(dataset_format_group(ll), "I")
   expect_equal(dataset_format_group(c(ll, truncation_time = 20)), "I")
+  no_event <- list(expo_lower = 0, expo_upper = 2, freq_count = 1, truncation_time = 20)
+  expect_equal(dataset_format_group(no_event), "I")
   expect_equal(dataset_format_group(list(freq_value = 1:3, freq_count = c(1, 4, 2),
                                          min = 1, max = 3)), "I")
 })

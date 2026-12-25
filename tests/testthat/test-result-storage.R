@@ -25,6 +25,7 @@ test_that("stored results are reused only for the same data and without errors",
   expect_false(.result_is_current(ok, changed))
   expect_false(.result_is_current(ok, ds["a"]))
   expect_false(.result_is_current(NULL, ds))
+  expect_false(.result_is_current(list(fit = NULL, datasets = ds), ds))
   expect_false(.result_is_current(list(error = "timed out"), ds))
   expect_true(.result_is_current(list(error = "timed out"), ds, retry_failed = FALSE))
   expect_false(.result_is_current(list(error = "x", datasets = ds), changed, retry_failed = FALSE))
@@ -70,4 +71,33 @@ test_that("fit_corpus_parallel() records timeouts and replaces old files", {
   expect_match(seen$error, "timed out")
   expect_match(readRDS(f)$error, "timed out")
   expect_identical(readRDS(f)$datasets, ds)
+})
+
+test_that("entries of the secondary scripts are tied to their run key", {
+  key <- list(datasets = ds, model_md5 = "m", settings = list(iter = 2000))
+  expect_true(.run_is_current(list(fit = 1, run_key = key), key))
+  expect_true(.run_is_current(list(identical_likelihood = TRUE, run_key = key), key))
+  expect_false(.run_is_current(list(fit = NULL, run_key = key), key))
+  expect_false(.run_is_current(list(fit = 1), key))
+  expect_false(.run_is_current(NULL, key))
+  expect_false(.run_is_current(list(fit = 1, run_key = key), replace(key, "model_md5", "new")))
+})
+
+test_that("the headline uses the datasets that every family keeps", {
+  d <- c(ds, list(c = ds$a, e = ds$b))
+  local_mocked_bindings(should_attempt_gg = function(datasets, ...) length(datasets) >= 3)
+  common <- function(...) names(.common_filtered_datasets(d, list(...)))
+  expect_equal(common(lognormal = d[-1], burr = d[-3]), c("b", "e"))
+  # generalised gamma counts only when it would be fitted
+  expect_equal(common(lognormal = d, gengamma = d[-2]), c("a", "c", "e"))
+  expect_equal(common(lognormal = d[1:2], gengamma = d[3]), c("a", "b"))
+  expect_equal(common(lognormal = d, gengamma = d[1:2]), names(d))
+  expect_null(.common_filtered_datasets(d, list(lognormal = d, gengamma = NULL)))
+  expect_null(.common_filtered_datasets(d, list(lognormal = d, burr = NULL)))
+  expect_length(.common_filtered_datasets(d, list(lognormal = d[1], burr = d[2])), 0)
+})
+
+test_that("an unknown core count means one fit at a time", {
+  local_mocked_bindings(detectCores = function(...) NA_integer_, .package = "parallel")
+  expect_message(fit_corpus_parallel(list()), "one fit at a time")
 })

@@ -37,8 +37,8 @@ test_that("type-4 (freq_value/freq_count) flat arrays and indexing are correct",
   expect_equal(as.integer(sd$freq_len),   c(5L, 4L))
   expect_equal(as.vector(sd$freq_value[1:5]), c(1, 2, 3, 4, 5))
   expect_equal(as.vector(sd$freq_value[6:9]), c(3, 4, 5, 6))
-  # n: first dataset omits n → sum(freq_count) = 20; second provides n = 20
-  expect_equal(as.integer(sd$n_obs), c(20L, 20L))
+  # n: first dataset omits n → sum(freq_count) = 20; second provides n = 16
+  expect_equal(as.integer(sd$n_obs), c(20L, 16L))
 })
 
 test_that("type-5 (interval-censored freq) flat arrays and indexing are correct", {
@@ -204,4 +204,26 @@ test_that("simple-fraction quartiles are not read as a fine resolution", {
   expect_equal(detect_resolution(numeric(0), c(5.63, 4.12, 7.41)), 0.01)
   expect_equal(detect_resolution(numeric(0), c(50, 41, 77) / 24), 1 / 24)
   expect_equal(detect_resolution(c(1.25, 9)), 1 / 4)
+})
+
+test_that("frequency counts and values must agree", {
+  prep <- function(...) suppressWarnings(prepare_stan_data_from_datasets(list(list(...))))
+  tab <- function(...) prep(freq_value = 3:5, ...)
+  expect_no_error(tab(freq_count = c(1, 2, 3), n = 6))
+  expect_error(tab(freq_count = c(1, 2)), "same length")
+  expect_error(tab(freq_count = c(1, 2, 3), n = 7), "sums to 6")
+  expect_error(tab(freq_count = c(1, 2.5, 3)), "whole numbers")
+  expect_error(tab(freq_count = c(1, 0, 3)), "positive")
+  expect_error(prep(freq_value = c(-1, 3), freq_count = c(1, 1)), "not negative")
+  expect_error(prep(freq_lower = 1:2, freq_upper = 3:4, freq_count = c(1, 2), n = 9), "sums to 3")
+})
+
+test_that("type 7 event_observed must match the event windows", {
+  prep <- function(...) suppressWarnings(prepare_stan_data_from_datasets(list(modifyList(
+    list(expo_lower = c(0, 0), expo_upper = c(1, 1), event_lower = c(4, NA), event_upper = c(5, NA),
+         freq_count = c(1, 1), truncation_time = c(20, 20)), list(...)))))
+  expect_equal(as.numeric(prep()$summary_type), 7)
+  expect_no_error(prep(event_observed = c(1, 0)))
+  expect_error(prep(event_observed = c(0, 0)), "event_observed must be 1")
+  expect_error(prep(event_upper = c(5, 6)), "both be given")
 })

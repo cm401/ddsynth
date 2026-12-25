@@ -125,6 +125,27 @@
   .cdf_crossings(cdf_res$cdf_mat, cdf_res$summary$x, p)
 }
 
+# Predictive median and P95 per posterior draw, the one definition used for
+# every reported comparison. They describe a new study when the fit has at least
+# 5 datasets, and the average of the fitted studies otherwise.
+.predictive_draws <- function(fit, dist_name, n_draws = 4000L, L = 250L) {
+  cdf_dname <- .DIST_CDF_NAME[[dist_name]]
+
+  # A coarse first pass finds the 99th percentile, so that the real grid covers
+  # P95 for long-tailed families.
+  coarse <- compute_predictive_cdf(fit, cdf_dname, x_seq = seq(0, 150, length.out = 100L),
+                                   n_draws = 50L)$summary
+  idx   <- which(coarse$median >= 0.99)[1L]
+  x99   <- if (is.na(idx)) 60 else coarse$x[idx]
+  x_max <- max(10, ceiling(x99 / 5) * 5 + 5)
+
+  # Many draws with fewer locations each: the 97.5% limit of P95 is far noisier
+  # with 500 draws, at the same cost.
+  cdf <- compute_predictive_cdf(fit, cdf_dname, x_seq = .quantile_grid(x_max, 300L, 40L),
+                                n_draws = n_draws, L = L)
+  list(median = .pred_quantile_draws(cdf, 0.5), q95 = .pred_quantile_draws(cdf, 0.95))
+}
+
 # Extract the eight table cells from a single stanfit object.
 # n_datasets: the number of datasets used in this fit (from result$stan_data$n_datasets).
 # When n_datasets < 5, tau is prior-dominated and is shown as "$-$" rather
@@ -138,37 +159,9 @@
               else
                 .fmt_est(sims$tau, probs, digits = 2L)
 
-  # Dynamic x_max (mirrors .build_pathogen_panel() in R/ploting_utils.R):
-  # a coarse pre-pass finds roughly where the 99th percentile falls, so the
-  # real pass's grid comfortably covers p95 without clipping long-tailed
-  # families (e.g. Typhoid/burr's p95 ~29.5 with a fixed [0,30] grid would
-  # be right at the edge and occasionally clip in the CI tails).
-  cdf_dname  <- .DIST_CDF_NAME[[dist_name]]
-  median_cell <- "---"
-  q95_cell    <- "---"
-  cdf_coarse <- tryCatch(
-    compute_predictive_cdf(fit, cdf_dname, x_seq = seq(0, 150, length.out = 100L), n_draws = 50L),
-    error = function(e) NULL
-  )
-  if (!is.null(cdf_coarse)) {
-    x99 <- {
-      idx <- which(cdf_coarse$summary$median >= 0.99)[1L]
-      if (!is.na(idx)) cdf_coarse$summary$x[idx] else 60
-    }
-    x_max <- max(10, ceiling(x99 / 5) * 5 + 5L)
-
-    cdf_res <- tryCatch(
-      # many draws, fewer locations per draw: the 97.5% limit of P95 is far
-      # noisier with the default 500 draws, at the same cost
-      compute_predictive_cdf(fit, cdf_dname, x_seq = .quantile_grid(x_max, 300L, 40L),
-                             n_draws = 4000L, L = 250L),
-      error = function(e) NULL
-    )
-    if (!is.null(cdf_res)) {
-      median_cell <- .fmt_est(.pred_quantile_draws(cdf_res, 0.5),  probs, digits = 1L)
-      q95_cell    <- .fmt_est(.pred_quantile_draws(cdf_res, 0.95), probs, digits = 1L)
-    }
-  }
+  pred <- tryCatch(.predictive_draws(fit, dist_name), error = function(e) NULL)
+  median_cell <- .fmt_est(pred$median, probs, digits = 1L)
+  q95_cell    <- .fmt_est(pred$q95,    probs, digits = 1L)
 
   # Models with a per-study dispersion hierarchy (point 4) have phi0/omega/
   # phi_d instead of a single shared phi - phi0 is the population-mean
@@ -214,8 +207,7 @@
     best_res  <- NULL
     for (.cand in names(weights)) {
       .r <- all_results[[pathogen]][["filtered"]][[.cand]]
-      if (is.null(.r) || isTRUE(.r$skipped) || is.null(.r$fit)) next
-      if (!.fit_has_converged(.r$fit, rhat_threshold)) next
+      if (!.result_is_usable(.r, rhat_threshold)) next
       best_dist <- .cand
       best_res  <- .r
       break
@@ -232,11 +224,10 @@
     )
 
     if (show_subgroups) {
-      sg_keys <- setdiff(names(all_results[[pathogen]]), c("all", "filtered"))
+      sg_keys <- setdiff(names(all_results[[pathogen]]), .MAIN_ANALYSES)
       for (sg in sg_keys) {
         sg_r <- all_results[[pathogen]][[sg]][[best_dist]]
-        if (is.null(sg_r) || isTRUE(sg_r$skipped) || is.null(sg_r$fit)) next
-        if (!.fit_has_converged(sg_r$fit, rhat_threshold)) next
+        if (!.result_is_usable(sg_r, rhat_threshold)) next
 
         sg_cells <- .extract_fit_cells(sg_r$fit, best_dist, probs,
                                        n_datasets = sg_r$stan_data$n_datasets)
@@ -337,7 +328,8 @@
 #' @param show_subgroups Logical.  Include subgroup sub-rows (default
 #'   \code{TRUE}).
 #' @param rhat_threshold Numeric.  Maximum acceptable Rhat for convergence;
-#'   fits with max Rhat above this are skipped (default 1.05).
+#'   fits with max Rhat at or above this, or with 1% or more divergent
+#'   transitions, are skipped (default 1.05).
 #' @param ci_prob Numeric.  Width of the credible interval, e.g. 0.95 gives
 #'   a 2.5%–97.5% interval (default 0.95).
 #' @param pathogen_labels Optional named character vector overriding the

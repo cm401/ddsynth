@@ -23,7 +23,8 @@ interval (default \code{c(0.025, 0.5, 0.975)}, a 95\% CI).}
 A data frame, one row per (pathogen, family): \code{pathogen},
 \code{family}, \code{n_datasets_common} (the common-dataset count the comparison
 is restricted to - see \code{\link[=compute_pathogen_model_bayes_factors]{compute_pathogen_model_bayes_factors()}}),
-\code{weight} (stacking weight), \code{elpd_loo}, \code{max_pareto_k},
+\code{weight}, \code{weight_method} (\code{"stacking"}, \code{"elpd_softmax"} or
+\code{"single_family"}), \code{elpd_loo}, \code{max_pareto_k},
 \code{n_pareto_k_bad}/\code{pct_pareto_k_bad} (count/percent of LOO folds flagged
 "bad" or "very bad" by \code{\link[loo:pareto_k_table]{loo::pareto_k_table()}}'s sample-size-adjusted
 threshold), \code{median}, \code{p95} (posterior predictive, \code{"point (lo, hi)"}

@@ -60,3 +60,15 @@ test_that("x_new is checked against the model", {
   expect_error(.check_x_new(make_sims(8, n_loc = 2), c(1, 0, 1)), "length 1 or 2")
   expect_error(.check_x_new(make_sims(8), NA_real_), "missing values")
 })
+
+test_that("reported median and P95 match the closed form for a new study", {
+  n <- 400
+  s <- list(mu0 = rep(1.8, n), tau = rep(0.45, n), phi0 = rep(0.4, n), log_phi0 = rep(log(0.4), n),
+            omega = rep(0, n), kappa = rep(1, n), loc_d_raw = matrix(0, n, 8),
+            log_phi_d_raw = matrix(0, n, 8), loc_d = matrix(1.8, n, 8), phi_d = matrix(0.4, n, 8))
+  local_mocked_bindings(extract = function(...) s, .package = "rstan")
+  set.seed(1)
+  p <- .predictive_draws(NULL, "lognormal", n_draws = n)
+  expect_equal(median(p$median), exp(1.8), tolerance = 0.02)
+  expect_equal(median(p$q95), qlnorm(0.95, 1.8, sqrt(0.45^2 + 0.4^2)), tolerance = 0.02)
+})

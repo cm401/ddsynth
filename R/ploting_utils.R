@@ -937,15 +937,20 @@ generate_matched_moments_plot <- function(burr_kappas = 2,
   p
 }
 
-# Internal helper: TRUE when all monitored parameters have Rhat <= threshold.
-# Returns FALSE on any error (treat uncertain convergence as non-converged).
-.fit_has_converged <- function(fit, rhat_threshold = 1.05) {
+# Stored analyses that are not subgroups.
+.MAIN_ANALYSES <- c("all", "filtered", "filtered_by_family")
+
+# Can this stored result be weighted and reported? Same rule as
+# fit_with_escalation(), Rhat below the threshold and under 1% divergences.
+# FALSE for missing, skipped and failed fits, and on any error.
+.result_is_usable <- function(result, rhat_threshold = 1.05, max_div_rate = 0.01) {
+  if (is.null(result) || isTRUE(result$skipped) || is.null(result$fit)) return(FALSE)
   tryCatch({
-    s     <- rstan::summary(fit)$summary
-    rhats <- s[, "Rhat"]
-    rhats <- rhats[!is.na(rhats)]
-    if (length(rhats) == 0L) return(FALSE)
-    max(rhats) <= rhat_threshold
+    rhat <- if (!is.null(result$max_rhat)) result$max_rhat else
+      max(rstan::summary(result$fit)$summary[, "Rhat"], na.rm = TRUE)
+    div  <- unlist(lapply(rstan::get_sampler_params(result$fit, inc_warmup = FALSE),
+                          function(x) x[, "divergent__"]))
+    is.finite(rhat) && rhat < rhat_threshold && mean(div) < max_div_rate
   }, error = function(e) FALSE)
 }
 
@@ -1185,12 +1190,11 @@ generate_matched_moments_plot <- function(burr_kappas = 2,
 #' the call fails.  LOO-CV operates entirely on the stored MCMC draws
 #' (`log_lik` parameter) so it works correctly on reloaded fits.
 #'
-#' **Method**: `loo::loo()` is called on the non-placeholder `log_lik` columns
-#' of each fit (the Stan model stores zero-filled placeholder columns for
-#' unused summary-statistic slots; these are stripped before passing to LOO).
-#' The resulting ELPD estimates are converted to weights via softmax, giving
-#' relative model probabilities under equal model priors — analogous to Bayes
-#' factors computed from marginal likelihoods.
+#' **Method**: each study is one left-out unit, whatever its format, so a
+#' study's `log_lik` terms are summed before `loo::loo()`. Only fits with
+#' acceptable Rhat and divergences are compared. Weights are stacking weights;
+#' with a single study, or if stacking fails, they are a softmax of the ELPDs
+#' instead. The `"method"` attribute of each entry says which was used.
 #'
 #' @param all_results Nested list produced by `analysis/main_analysis.R`.
 #' @param analysis Character scalar.  Which analysis slot to use
@@ -1223,20 +1227,13 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
 }
 
 # Compute per-family loo::loo() objects for one pathogen's dist_results list
-# (e.g. all_results[[pathogen]][["filtered"]]), restricted to the datasets
-# common across every usable family. Shared by
-# compute_pathogen_model_bayes_factors() and
+# (e.g. all_results[[pathogen]][["filtered"]]), with one term per study.
+# Shared by compute_pathogen_model_bayes_factors() and
 # compute_pathogen_model_averaging_table() so both use identical fits.
 #
-# Since "filtered" is family-specific (see POINT4_LIKELIHOOD_MATHS.md Part
-# E.10), each family may have excluded a different subset of datasets.
-# elpd_loo is a SUM over observations, so comparing it across families with
-# different observation counts/membership would bias weights toward
-# whichever family happened to filter out more data, regardless of genuine
-# relative fit quality. Restricting every family's LOO computation to the
-# datasets common to all of them makes the comparison apples-to-apples; each
-# family's own final reported fit (e.g. in Table 1) is unaffected - only
-# this cross-family weighting/comparison step is restricted.
+# elpd_loo is a sum over studies, so families are compared on the datasets they
+# share. main_analysis.R fits them all to one set; the restriction matters for
+# results where they differ.
 #
 # @return A named list of `loo` objects (only families where loo()
 #   succeeded), with `attr(., "common_datasets")` set. Empty list if no
@@ -1244,7 +1241,7 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
 .pathogen_family_loo_list <- function(dist_results) {
   usable <- Filter(function(nm) {
     r <- dist_results[[nm]]
-    !is.null(r) && !isTRUE(r$skipped) && !is.null(r$fit) && !is.null(r$datasets)
+    .result_is_usable(r) && !is.null(r$datasets)
   }, names(dist_results))
   if (length(usable) == 0L) return(list())
 
@@ -1256,25 +1253,8 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
     r <- dist_results[[dist_name]]
 
     lo <- tryCatch({
-      # log_lik has 3 columns per dataset (vector[n_datasets*3] in Stan,
-      # filled dataset-by-dataset with idx += 3 each time), in the same
-      # order as r$datasets. Map the common dataset names to THIS fit's own
-      # column indices - a given dataset can sit at a different index in
-      # different families' filtered lists.
-      ll_mat  <- rstan::extract(r$fit, "log_lik")$log_lik
-      own_idx <- match(common_datasets, names(r$datasets))
-      if (anyNA(own_idx)) stop("a common dataset is missing from this fit's own datasets")
-      keep_cols <- as.vector(vapply(own_idx, function(d) (3L * (d - 1L)) + 1:3, integer(3)))
-      ll_mat    <- ll_mat[, keep_cols, drop = FALSE]
-
-      # The Stan model stores zero-filled placeholder columns for unused
-      # summary-statistic slots (e.g. slot 3 for mean+SD datasets, slots 2
-      # and 3 for frequency-table datasets). Remove them before LOO so they
-      # are not treated as observations with log-likelihood = 0.
-      valid_cols <- which(colMeans(abs(ll_mat)) > 1e-10)
-      if (length(valid_cols) == 0L) stop("no non-zero log_lik columns")
-
-      loo::loo(ll_mat[, valid_cols, drop = FALSE])
+      ll <- .study_log_lik(rstan::extract(r$fit, "log_lik")$log_lik, names(r$datasets))
+      loo::loo(ll[, common_datasets, drop = FALSE])
     }, error = function(e) {
       message("  [WARN] loo() failed for ", dist_name, ": ", conditionMessage(e))
       NULL
@@ -1285,6 +1265,22 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
 
   attr(loo_list, "common_datasets") <- common_datasets
   loo_list
+}
+
+# Log-likelihood per study (draws x studies). Stan stores three terms per study
+# in dataset order, with unused ones zero.
+.study_log_lik <- function(log_lik, dataset_names) {
+  n <- length(dataset_names)
+  if (ncol(log_lik) != 3L * n) stop("log_lik does not have three terms per dataset")
+  first <- 3L * seq_len(n) - 2L
+  ll <- log_lik[, first, drop = FALSE] + log_lik[, first + 1L, drop = FALSE] +
+    log_lik[, first + 2L, drop = FALSE]
+  colnames(ll) <- dataset_names
+  bad <- colSums(!is.finite(ll)) > 0
+  if (any(bad)) {
+    stop("log_lik is not finite for: ", paste(dataset_names[bad], collapse = ", "))
+  }
+  ll
 }
 
 # Proper Bayesian stacking weights (Yao et al. 2018) from a named list of loo
@@ -1306,20 +1302,25 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
 # directly and calling stacking_weights() bypasses the spurious check
 # entirely - not a workaround for a bug, this is exactly what
 # loo_model_weights.default() does internally before its own validation.
+#
+# The "method" attribute is "stacking", "elpd_softmax" or "single_family".
 .stacking_weights_safe <- function(loo_list, context = "") {
-  if (length(loo_list) == 1L) return(setNames(1.0, names(loo_list)))
+  if (length(loo_list) == 1L)
+    return(structure(setNames(1.0, names(loo_list)), method = "single_family"))
 
   # Weights compare models observation by observation, so the counts must match.
   # NA weights keep one affected pathogen from stopping the others.
   n_point <- vapply(loo_list, function(lo) nrow(lo$pointwise), integer(1))
   if (length(unique(n_point)) > 1L) {
     warning("No model weights for ", context, ", the models have different numbers of ",
-            "log_lik terms (", paste(names(n_point), n_point, sep = " = ", collapse = ", "),
+            "studies (", paste(names(n_point), n_point, sep = " = ", collapse = ", "),
             ").", call. = FALSE)
     return(setNames(rep(NA_real_, length(loo_list)), names(loo_list)))
   }
 
+  method <- "stacking"
   w <- tryCatch({
+    if (n_point[[1]] < 2L) stop("stacking needs at least two studies")
     lpd_point <- do.call(cbind, lapply(loo_list, function(lo) lo$pointwise[, "elpd_loo"]))
     ww <- as.numeric(loo::stacking_weights(lpd_point))
     names(ww) <- names(loo_list)
@@ -1327,6 +1328,7 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
   }, error = function(e) {
     message("  [WARN] stacking weights failed for ", context, ": ", conditionMessage(e),
             " - falling back to ELPD softmax.")
+    method <<- "elpd_softmax"
     elpds  <- vapply(loo_list, function(lo) lo$estimates["elpd_loo", "Estimate"], numeric(1))
     elpd_c <- elpds - max(elpds)
     ww     <- exp(elpd_c) / sum(exp(elpd_c))
@@ -1334,7 +1336,7 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
     ww
   })
 
-  sort(w, decreasing = TRUE)
+  structure(sort(w, decreasing = TRUE), method = method)
 }
 
 
@@ -1359,7 +1361,8 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
 #' @return A data frame, one row per (pathogen, family): `pathogen`,
 #'   `family`, `n_datasets_common` (the common-dataset count the comparison
 #'   is restricted to - see [compute_pathogen_model_bayes_factors()]),
-#'   `weight` (stacking weight), `elpd_loo`, `max_pareto_k`,
+#'   `weight`, `weight_method` (`"stacking"`, `"elpd_softmax"` or
+#'   `"single_family"`), `elpd_loo`, `max_pareto_k`,
 #'   `n_pareto_k_bad`/`pct_pareto_k_bad` (count/percent of LOO folds flagged
 #'   "bad" or "very bad" by [loo::pareto_k_table()]'s sample-size-adjusted
 #'   threshold), `median`, `p95` (posterior predictive, `"point (lo, hi)"`
@@ -1411,6 +1414,7 @@ compute_pathogen_model_averaging_table <- function(all_results, analysis = "filt
         family              = dist_name,
         n_datasets_common  = length(common_datasets),
         weight              = round(unname(w[[dist_name]]), 3),
+        weight_method       = if (is.null(attr(w, "method"))) NA_character_ else attr(w, "method"),
         elpd_loo            = round(lo$estimates["elpd_loo", "Estimate"], 1),
         max_pareto_k        = round(max(k), 2),
         n_pareto_k_bad      = n_bad,
@@ -1517,7 +1521,7 @@ plot_main_figure <- function(
     }
 
     # Walk through weight-ranked distributions until we find one that
-    # (a) has a valid fit, and (b) has converged (max Rhat ≤ 1.05).
+    # (a) has a valid fit, and (b) has acceptable Rhat and divergences.
     # This guards against cases like Nipah where the top-weighted model
     # has poor mixing and produces implausible credible bands.
     best_dist    <- NULL
@@ -1527,9 +1531,9 @@ plot_main_figure <- function(
     for (.cand in names(weights)) {
       .r <- all_results[[pathogen]][["filtered"]][[.cand]]
       if (is.null(.r) || isTRUE(.r$skipped) || is.null(.r$fit)) next
-      if (!.fit_has_converged(.r$fit)) {
+      if (!.result_is_usable(.r)) {
         message("  [CONV] ", pathogen, "/", .cand,
-                " — max Rhat > 1.05; skipping for figure.")
+                ": Rhat or divergences too high; skipping for figure.")
         next
       }
       best_dist    <- .cand
@@ -1559,9 +1563,9 @@ plot_main_figure <- function(
     # Subgroup results using the same distribution
     sg_results <- list()
     if (show_subgroups) {
-      for (key in setdiff(names(all_results[[pathogen]]), c("all", "filtered"))) {
+      for (key in setdiff(names(all_results[[pathogen]]), .MAIN_ANALYSES)) {
         r <- all_results[[pathogen]][[key]][[best_dist]]
-        if (!is.null(r) && !isTRUE(r$skipped) && !is.null(r$fit))
+        if (.result_is_usable(r))
           sg_results[[key]] <- r
       }
     }

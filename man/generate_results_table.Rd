@@ -31,7 +31,8 @@ generate_results_table(
 \code{TRUE}).}
 
 \item{rhat_threshold}{Numeric.  Maximum acceptable Rhat for convergence;
-fits with max Rhat above this are skipped (default 1.05).}
+fits with max Rhat at or above this, or with 1\% or more divergent
+transitions, are skipped (default 1.05).}
 
 \item{ci_prob}{Numeric.  Width of the credible interval, e.g. 0.95 gives
 a 2.5\%–97.5\% interval (default 0.95).}

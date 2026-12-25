@@ -1,9 +1,7 @@
 
-#mw <- compute_pathogen_model_bayes_factors(all_results)
-#saveRDS(mw, "results/model_weights.rds")
-
 
 devtools::load_all()
+# These simulation results predate the revised model (see POINT2_SIMULATION_DESIGN.md).
 res_out    <- readRDS(paste0(here::here(),"/vignettes/new_simulation_results_all.rds"))
 summary_res <- create_results_summary(res_out)
 sim_fig <- plot_simulation_study_figure(summary_res)
@@ -20,8 +18,16 @@ sens_fig <- plot_simulation_study_sens_figure(summary_res)
 ggsave("results/simulation_study_sens_figure.pdf", sens_fig, width = 16, height = 17, units = "cm", device = cairo_pdf)
 
 
-if (!exists("all_results")) all_results <- readRDS("results/main_results.rds")  # several GB
-mw  <- readRDS("results/model_weights.rds")
+# Several GB, so reloaded only when the file has changed since it was last read.
+results_file <- "results/main_results.rds"
+if (!exists("all_results") || !exists("all_results_mtime") ||
+    all_results_mtime != file.mtime(results_file)) {
+  all_results       <- readRDS(results_file)
+  all_results_mtime <- file.mtime(results_file)
+}
+# Always computed from the loaded fits, so the two cannot disagree.
+mw <- compute_pathogen_model_bayes_factors(all_results)
+saveRDS(mw, "results/model_weights.rds")
 #fig <- plot_main_figure(all_results, model_weights = mw, show_title = FALSE)
 #ggsave("results/main_figure.pdf", fig, width = 18, height = 17, units = "cm")
 

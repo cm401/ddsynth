@@ -5,8 +5,11 @@
 #
 # For every pathogen the script runs:
 #   (a) "all"      — full dataset, no filtering
-#   (b) "filtered" — datasets flagged by pre_inference_checks() removed
-#   (c) Any subgroup analyses defined in `subgroup_config` below
+#   (b) "filtered", the headline: every family fitted to the same datasets,
+#       those that no family's pre_inference_checks() flagged
+#   (c) "filtered_by_family", a sensitivity analysis: each family fitted to its
+#       own filtered list, only where that differs from (b)
+#   (d) Any subgroup analyses defined in `subgroup_config` below
 #
 # Each of these is fitted with up to five parametric distributions (log-normal,
 # gamma, Weibull, Burr, Generalised Gamma), giving 8+ fits per pathogen.
@@ -19,7 +22,7 @@
 #     $fit        rstan stanfit object
 #     $stan_data  list passed to Stan
 #     $datasets   the dataset list used (possibly filtered / subsetted)
-#     $checks     output of pre_inference_checks() (NULL for subgroup runs)
+#     $checks     this family's pre_inference_checks() output (filtered runs only)
 #     $tier, $max_rhat, $divergences, $converged, $runtime_secs
 #                 diagnostics from fit_with_escalation() (R/utils.R)
 #
@@ -423,11 +426,9 @@ for (pathogen in names(pathogen_registry)) {
   # "all" analysis — always the full dataset, nothing to recover
   analyses[["all"]] <- list(datasets = datasets_full, checks = NULL)
 
-  # "filtered" analysis - family-specific (see POINT4_LIKELIHOOD_MATHS.md
-  # Part E.10 for why a single shared lognormal proxy isn't enough). One
-  # filtered list per HIERARCHICAL_FAMILIES member. gamma reuses "all"
-  # unfiltered - it's protected instead by gamma_phi_extreme_safe().
-  analyses[["filtered"]] <- list(by_family = list(gamma = analyses[["all"]]))
+  # Checks are run per family (see POINT4_LIKELIHOOD_MATHS.md Part E.10). Gamma
+  # has none of its own and is protected by its reliability gates instead.
+  by_family <- list()
 
   for (dist_name in HIERARCHICAL_FAMILIES) {
 
@@ -437,7 +438,7 @@ for (pathogen in names(pathogen_registry)) {
     cached <- if (file.exists(checks_file)) .read_rds_safe(checks_file) else prior$checks
     if (.checks_are_current(cached, datasets_full,
                             if (OLD_MODEL_FITS != "keep") .model_md5[1])) {
-      analyses[["filtered"]]$by_family[[dist_name]] <- list(datasets = cached$datasets, checks = cached)
+      by_family[[dist_name]] <- list(datasets = cached$datasets, checks = cached)
       message("\n  Recovered filtered datasets for ", dist_name, " from cached checks.")
       if (!file.exists(checks_file)) .save_rds_atomic(cached, checks_file)
       next
@@ -456,19 +457,19 @@ for (pathogen in names(pathogen_registry)) {
       ),
       error = function(e) {
         message("  [WARN] pre_inference_checks failed for ", dist_name, ": ", conditionMessage(e),
-                ". 'filtered' is not fitted for this family; rerun to retry.")
+                ". Rerun to retry.")
         NULL
       }
     )
     # Not cached: a one-off failure must not become "no datasets removed".
     if (is.null(checks_res)) {
       checks_failed <- c(checks_failed, paste(pathogen, dist_name, sep = "/"))
-      analyses[["filtered"]]$by_family[[dist_name]] <- list(datasets = NULL, checks = NULL)
+      by_family[[dist_name]] <- list(datasets = NULL, checks = NULL)
       next
     }
     checks_res$model_md5 <- .model_md5[1]
     .save_rds_atomic(checks_res, checks_file)
-    analyses[["filtered"]]$by_family[[dist_name]] <- list(datasets = checks_res$datasets, checks = checks_res)
+    by_family[[dist_name]] <- list(datasets = checks_res$datasets, checks = checks_res)
     n_removed <- length(datasets_full) - length(checks_res$datasets)
     if (n_removed > 0) {
       message("  Filter (", dist_name, ") removed ", n_removed, " dataset(s): ",
@@ -479,6 +480,24 @@ for (pathogen in names(pathogen_registry)) {
     }
   }
 
+  # The headline uses one set of datasets for every family, so that weights and
+  # estimates compare like with like.
+  common <- .common_filtered_datasets(datasets_full, lapply(by_family, `[[`, "datasets"))
+  analyses[["filtered"]] <- list(datasets = common, by_family = by_family)
+  if (is.null(common)) {
+    message("  [WARN] 'filtered' is not fitted: a family's checks failed.")
+  } else {
+    dropped <- setdiff(names(datasets_full), names(common))
+    message("  'filtered': ", length(common), " of ", length(datasets_full), " dataset(s)",
+            if (length(dropped) > 0) paste0(", without ", paste(dropped, collapse = ", ")), ".")
+  }
+
+  # Sensitivity analysis, only for families whose own list differs.
+  differs <- vapply(by_family, function(b) {
+    !is.null(common) && !is.null(b$datasets) && !setequal(names(b$datasets), names(common))
+  }, logical(1))
+  analyses[["filtered_by_family"]] <- list(by_family = by_family[differs])
+
   # Subgroup analyses, always built from the current corpus
   for (sg_name in names(subgroup_config[[pathogen]])) {
     sg_datasets <- do.call(filter_datasets, c(list(datasets = datasets_full),
@@ -487,9 +506,9 @@ for (pathogen in names(pathogen_registry)) {
     message("  Subgroup '", sg_name, "': ", length(sg_datasets), " dataset(s).")
   }
 
-  # "filtered" is family-specific; other analyses aren't.
+  # NULL means there is nothing to fit for this family.
   .datasets_for <- function(label, dist_name) {
-    if (label == "filtered") analyses[["filtered"]]$by_family[[dist_name]]$datasets
+    if (label == "filtered_by_family") analyses[[label]]$by_family[[dist_name]]$datasets
     else analyses[[label]]$datasets
   }
 
@@ -514,7 +533,8 @@ for (pathogen in names(pathogen_registry)) {
   # sentinel list(skipped = TRUE, ...) stored below when the GG heuristic fires.
   all_done <- all(vapply(names(analyses), function(label) {
     all(vapply(names(DIST_CODES), function(dist_name) {
-      !is.null(all_results[[pathogen]][[label]][[dist_name]])
+      length(.datasets_for(label, dist_name)) == 0 ||
+        !is.null(all_results[[pathogen]][[label]][[dist_name]])
     }, logical(1)))
   }, logical(1)))
 
@@ -533,6 +553,7 @@ for (pathogen in names(pathogen_registry)) {
 
       analysis_datasets <- .datasets_for(analysis_label, dist_name)
 
+      if (is.null(analysis_datasets)) next
       if (length(analysis_datasets) == 0) {
         message("\n  [SKIP] ", analysis_label, " / ", dist_name, ": 0 datasets remaining.")
         next
@@ -642,11 +663,7 @@ for (pathogen in names(pathogen_registry)) {
         stan_model  = task_stan_model,
         output_file = out_file,
         model_md5   = .model_md5[if (identical(task_stan_model, stan_model)) 1L else 2L],
-        checks      = if (analysis_label == "filtered") {
-          analyses[["filtered"]]$by_family[[dist_name]]$checks
-        } else {
-          analyses[[analysis_label]]$checks
-        }
+        checks      = analyses[[analysis_label]]$by_family[[dist_name]]$checks
       )
 
       tasks[[length(tasks) + 1]] <- task
@@ -697,7 +714,7 @@ if (length(to_fit) > 0) {
 
 message("\n", strrep("=", 70))
 if (length(checks_failed) > 0)
-  message("WARNING: pre_inference_checks() failed, so 'filtered' was not fitted for: ",
+  message("WARNING: pre_inference_checks() failed, so 'filtered' may be missing for: ",
           paste(checks_failed, collapse = ", "))
 if (length(old_models) > 0)
   message("WARNING: ", length(old_models), " reused fit(s) came from a different version of the ",

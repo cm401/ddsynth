@@ -37,7 +37,8 @@ library(dplyr)
 .SUBGROUP_PALETTE  <- ddsynth:::.SUBGROUP_PALETTE
 .SUBGROUP_LABELS   <- ddsynth:::.SUBGROUP_LABELS
 .PATHOGEN_LABELS   <- ddsynth:::.PATHOGEN_LABELS
-.fit_has_converged <- ddsynth:::.fit_has_converged
+.result_is_usable  <- ddsynth:::.result_is_usable
+.MAIN_ANALYSES     <- ddsynth:::.MAIN_ANALYSES
 
 # ── Colour maps for data panels ───────────────────────────────────────────────
 
@@ -203,8 +204,7 @@ library(dplyr)
 
   for (dist_name in names(dist_results)) {
     r <- dist_results[[dist_name]]
-    if (is.null(r) || isTRUE(r$skipped) || is.null(r$fit)) next
-    if (!.fit_has_converged(r$fit))                          next
+    if (!.result_is_usable(r)) next
     cdf_dname <- .DIST_CDF_NAME[[dist_name]]
     cdf <- tryCatch(
       compute_predictive_cdf(r$fit, cdf_dname, x_seq = x_seq, n_draws = n_draws),
@@ -331,7 +331,7 @@ library(dplyr)
 .make_panel_C <- function(pathogen_results, best_dist, x_max,
                           n_draws = 200L, base_size = 9) {
 
-  sg_keys <- setdiff(names(pathogen_results), c("all", "filtered"))
+  sg_keys <- setdiff(names(pathogen_results), .MAIN_ANALYSES)
   if (length(sg_keys) == 0L) return(NULL)
 
   res_filt <- pathogen_results[["filtered"]][[best_dist]]
@@ -350,7 +350,7 @@ library(dplyr)
 
   for (sg in sg_keys) {
     r <- pathogen_results[[sg]][[best_dist]]
-    if (is.null(r) || isTRUE(r$skipped) || is.null(r$fit)) next
+    if (!.result_is_usable(r)) next
     sg_label <- if (sg %in% names(.SUBGROUP_LABELS)) .SUBGROUP_LABELS[[sg]] else sg
     cdf <- tryCatch(
       compute_predictive_cdf(r$fit, cdf_dname, x_seq = x_seq,
@@ -761,8 +761,7 @@ build_supp_figure <- function(pathogen,
   if (!is.null(weights) && length(weights) > 0L) {
     for (.cand in names(weights)) {
       .r <- pathogen_results[["filtered"]][[.cand]]
-      if (is.null(.r) || isTRUE(.r$skipped) || is.null(.r$fit)) next
-      if (!.fit_has_converged(.r$fit)) next
+      if (!.result_is_usable(.r)) next
       best_dist <- .cand
       break
     }
@@ -931,16 +930,9 @@ build_supp_figure <- function(pathogen,
 message("Loading main results (this may take a moment for large files)...")
 all_results <- readRDS(here::here("results", "main_results.rds"))
 
-mw_path <- here::here("results", "model_weights.rds")
-if (file.exists(mw_path)) {
-  message("Loading cached model weights...")
-  model_weights <- readRDS(mw_path)
-} else {
-  message("Computing model weights (LOO-CV)...")
-  model_weights <- compute_pathogen_model_bayes_factors(all_results)
-  saveRDS(model_weights, mw_path)
-  message("  Saved model weights to: ", mw_path)
-}
+# Always computed from the loaded fits, so the two cannot disagree.
+message("Computing model weights (LOO-CV)...")
+model_weights <- compute_pathogen_model_bayes_factors(all_results)
 
 output_dir <- here::here("results", "supplementary_figures")
 dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)

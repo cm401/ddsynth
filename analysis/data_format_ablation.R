@@ -4,13 +4,11 @@
 # "Data-format ablation" experiment on the real dataset.
 #
 # For every pathogen that has at least MIN_DATASETS_PER_ARM datasets of
-# individual-level format (summary types 4/5: exact or interval-censored
-# frequency tables) AND at least MIN_DATASETS_PER_ARM datasets of summary-
-# statistic format (types 1/2/3: median+range, median+IQR, mean+SD), the
-# script fits three model versions:
+# individual-level format AND at least MIN_DATASETS_PER_ARM of summary format,
+# as classified by dataset_format_group(), the script fits three model versions:
 #
-#   A. Individual-level only   — summary types 4 and 5 only
-#   B. Summary-statistics only — summary types 1, 2, and 3 only
+#   A. Individual-level only
+#   B. Summary-statistics only
 #   C. Federated / full model  — all available data formats jointly
 #
 # Comparison metrics (per pathogen × distribution):
@@ -18,6 +16,9 @@
 #   Posterior summaries (all three arms)
 #     pred_median   posterior predictive median (days): median (2.5%, 97.5%)
 #     pred_q95      posterior predictive 95th percentile (days)
+#                   Both use the Table 1 definition. An arm with fewer than 5
+#                   datasets describes the average of its studies, not a new
+#                   study, so it is not directly comparable with a larger arm.
 #     tau           between-study SD: median (2.5%, 97.5%); "— (n<5)" when sparse
 #
 #   Uncertainty
@@ -119,6 +120,11 @@ N_CDF_DRAWS <- 200
 # Pathogens to wipe and refit from scratch.
 FORCE_RERUN <- character(0)
 
+# Stored fits made from other data, Stan code or settings. "stop" ends the run
+# before fitting, "refit" replaces them.
+OLD_FITS <- "stop"
+OLD_FITS <- match.arg(OLD_FITS, c("stop", "refit"))
+
 CI_PROBS <- c(0.025, 0.5, 0.975)
 
 
@@ -156,20 +162,11 @@ pathogen_registry <- list(
 
 # ── 4. Dataset classification helpers ────────────────────────────────────────
 
-.get_summary_type <- function(d) {
-  if (!is.null(d$freq_lower) && !is.null(d$freq_upper) && !is.null(d$freq_count)) 5L
-  else if (!is.null(d$freq_value) && !is.null(d$freq_count)) 4L
-  else if (!is.null(d$mean) && !is.null(d$sd)) 3L
-  else if (!is.null(d$median) && !is.null(d$Q1) && !is.null(d$Q3)) 2L
-  else if (!is.null(d$median) && (!is.null(d$min) || !is.null(d$max))) 1L
-  else NA_integer_
-}
-
 .make_arms <- function(datasets) {
-  types <- vapply(datasets, .get_summary_type, integer(1L))
+  group <- vapply(datasets, dataset_format_group, character(1L))
   list(
-    individual_only = datasets[!is.na(types) & types %in% c(4L, 5L)],
-    summary_only    = datasets[!is.na(types) & types %in% c(1L, 2L, 3L)],
+    individual_only = datasets[group == "I"],
+    summary_only    = datasets[group == "S"],
     federated       = datasets
   )
 }
@@ -262,7 +259,7 @@ stan_model_shared_phi <- .compile("hierarchical_data_synthesis_summary_stats_sha
     }
   )
 
-  list(fit = fit, stan_data = stan_data, datasets = datasets)
+  list(fit = fit, stan_data = stan_data, datasets = datasets, run_key = .run_key(datasets))
 }
 
 
@@ -287,9 +284,33 @@ if (length(FORCE_RERUN) > 0L) {
 }
 
 
-# ── 9. Main fitting loop ──────────────────────────────────────────────────────
+# Everything a stored fit depends on.
+.model_md5 <- unname(tools::md5sum(system.file("stan", c(
+  "hierarchical_data_synthesis_summary_stats.stan",
+  "hierarchical_data_synthesis_summary_stats_shared_phi.stan"), package = "ddsynth")))
+.run_key <- function(arm_datasets) {
+  list(datasets = arm_datasets, model_md5 = .model_md5,
+       settings = list(CHAINS, ITER, WARMUP, THIN, SEED, CONTROL))
+}
 
 ARM_LABELS <- c("individual_only", "summary_only", "federated")
+
+old_fits <- character(0)
+for (p in names(ablation_results)) for (arm in names(ablation_results[[p]])) {
+  key <- if (p %in% names(eligible_pathogens)) .run_key(.make_arms(eligible_pathogens[[p]])[[arm]])
+  for (d in names(ablation_results[[p]][[arm]])) {
+    if (.run_is_current(ablation_results[[p]][[arm]][[d]], key)) next
+    if (!is.null(ablation_results[[p]][[arm]][[d]]$fit)) old_fits <- c(old_fits, paste(p, arm, d, sep = "/"))
+    ablation_results[[p]][[arm]][[d]] <- NULL
+  }
+}
+if (length(old_fits) > 0L && OLD_FITS == "stop")
+  stop(length(old_fits), " stored fit(s) used other data, Stan code or settings, e.g. ",
+       paste(utils::head(old_fits, 5), collapse = ", "), ". Set OLD_FITS to \"refit\" to replace ",
+       "them. Nothing was fitted or overwritten.", call. = FALSE)
+
+
+# ── 9. Main fitting loop ──────────────────────────────────────────────────────
 
 for (pathogen in names(eligible_pathogens)) {
 
@@ -343,7 +364,7 @@ for (pathogen in names(eligible_pathogens)) {
                 " / gengamma — identifiability heuristic.")
         ablation_results[[pathogen]][[arm]][["gengamma"]] <-
           list(skipped = TRUE, reason = "identifiability_heuristic",
-               datasets = arm_datasets)
+               datasets = arm_datasets, run_key = .run_key(arm_datasets))
         next
       }
 
@@ -355,7 +376,7 @@ for (pathogen in names(eligible_pathogens)) {
                 " / gamma: a gamma reliability check failed.")
         ablation_results[[pathogen]][[arm]][["gamma"]] <-
           list(skipped = TRUE, reason = "gamma_reliability_checks",
-               datasets = arm_datasets)
+               datasets = arm_datasets, run_key = .run_key(arm_datasets))
         next
       }
 
@@ -388,13 +409,9 @@ message(strrep("=", 70))
   )
   if (is.null(ll_raw) || ncol(ll_raw) != n_datasets * 3L) return(na_res)
 
-  n_draws <- nrow(ll_raw)
-  ll_per_study <- matrix(0, nrow = n_draws, ncol = n_datasets)
-  for (d in seq_len(n_datasets)) {
-    base <- (d - 1L) * 3L + 1L
-    ll_per_study[, d] <- ll_raw[, base] + ll_raw[, base + 1L] + ll_raw[, base + 2L]
-  }
-  ll_per_study[!is.finite(ll_per_study)] <- -700
+  ll_per_study <- tryCatch(.study_log_lik(ll_raw, as.character(seq_len(n_datasets))),
+                           error = function(e) { message("  [WARN] no ELPD: ", conditionMessage(e)); NULL })
+  if (is.null(ll_per_study)) return(na_res)
 
   loo_res <- tryCatch(
     loo::loo(ll_per_study, r_eff = rep(1, n_datasets)),
@@ -420,14 +437,18 @@ message(strrep("=", 70))
 }
 
 # Extract posterior summaries and LOO from one arm's result slot.
-.extract_summaries <- function(res) {
-  if (is.null(res) || isTRUE(res$skipped) || is.null(res$fit)) return(NULL)
+.extract_summaries <- function(res, dist_name) {
+  if (!.result_is_usable(res)) return(NULL)
   sims <- tryCatch(rstan::extract(res$fit), error = function(e) NULL)
   if (is.null(sims)) return(NULL)
 
   n_datasets  <- length(res$datasets)
-  pm          <- sims$pred_median[is.finite(sims$pred_median)]
-  pq          <- sims$pred_q95[is.finite(sims$pred_q95)]
+  pred        <- tryCatch(.predictive_draws(res$fit, dist_name), error = function(e) {
+    message("  [WARN] no predictive quantiles for ", dist_name, ": ", conditionMessage(e))
+    list(median = NA_real_, q95 = NA_real_)
+  })
+  pm          <- pred$median[is.finite(pred$median)]
+  pq          <- pred$q95[is.finite(pred$q95)]
   tau_raw     <- if (n_datasets >= 5L) sims$tau else NULL
   loo_res     <- .compute_loo_elpd(res$fit, n_datasets)
 
@@ -461,9 +482,9 @@ message(strrep("=", 70))
 
   cdf_name <- .cdf_dist_name(dist_name)
 
-  # Determine x upper bound from the upper tail of pred_q95 across both fits.
+  # Determine x upper bound from the upper tail of P95 across both fits.
   .q99_pred_q95 <- function(f) {
-    s <- tryCatch(rstan::extract(f, pars = "pred_q95")$pred_q95, error = function(e) NULL)
+    s <- tryCatch(.predictive_draws(f, dist_name, n_draws = N_CDF_DRAWS)$q95, error = function(e) NULL)
     if (is.null(s) || length(s) == 0L) return(30)
     quantile(s[is.finite(s)], 0.99, na.rm = TRUE)
   }
@@ -560,27 +581,33 @@ for (pathogen in names(eligible_pathogens)) {
     res_B <- ablation_results[[pathogen]][["summary_only"]][[dist_name]]
     res_C <- ablation_results[[pathogen]][["federated"]][[dist_name]]
 
-    s_A <- .extract_summaries(res_A)
-    s_B <- .extract_summaries(res_B)
-    s_C <- .extract_summaries(res_C)
+    s_A <- .extract_summaries(res_A, dist_name)
+    s_B <- .extract_summaries(res_B, dist_name)
+    s_C <- .extract_summaries(res_C, dist_name)
+
+    unusable <- vapply(list(A = res_A, B = res_B, C = res_C), function(r) {
+      !is.null(r$fit) && !.result_is_usable(r)
+    }, logical(1L))
+    if (any(unusable))
+      message("  [CONV] ", pathogen, " / ", dist_name, ": Rhat or divergences too high in arm ",
+              paste(names(which(unusable)), collapse = ", "), ", not reported.")
 
     if (is.null(s_C)) next  # arm C is the reference; skip row if absent
 
     # ── Distributional metrics (if CDF computation is enabled) ────────────────
     dm_CA <- dm_CB <- dm_AB <- NULL
     if (COMPUTE_CDF_METRICS &&
-        !is.null(res_C) && !isTRUE(res_C$skipped) && !is.null(res_C$fit)) {
+        .result_is_usable(res_C)) {
 
       message("  Computing CDF metrics: ", pathogen, " / ", dist_name)
 
-      if (!is.null(res_A) && !isTRUE(res_A$skipped) && !is.null(res_A$fit))
+      if (.result_is_usable(res_A))
         dm_CA <- .compute_dist_metrics(res_C$fit, res_A$fit, dist_name)
 
-      if (!is.null(res_B) && !isTRUE(res_B$skipped) && !is.null(res_B$fit))
+      if (.result_is_usable(res_B))
         dm_CB <- .compute_dist_metrics(res_C$fit, res_B$fit, dist_name)
 
-      if (!is.null(res_A) && !isTRUE(res_A$skipped) && !is.null(res_A$fit) &&
-          !is.null(res_B) && !isTRUE(res_B$skipped) && !is.null(res_B$fit))
+      if (.result_is_usable(res_A) && .result_is_usable(res_B))
         dm_AB <- .compute_dist_metrics(res_A$fit, res_B$fit, dist_name)
     }
 
@@ -721,8 +748,8 @@ message("DATA-FORMAT ABLATION — summary tables")
 message(strrep("=", 80))
 message(
   "\nArms:\n",
-  "  A  individual_only — types 4/5: exact + interval-censored freq tables\n",
-  "  B  summary_only    — types 1/2/3: median+range, median+IQR, mean+SD\n",
+  "  A  individual_only: individual-level data\n",
+  "  B  summary_only: summary statistics, including ranges of whole groups\n",
   "  C  federated       — all data formats jointly\n"
 )
 

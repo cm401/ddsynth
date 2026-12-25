@@ -299,8 +299,7 @@ compute_pathogen_exceedance_table <- function(all_results, model_weights = NULL,
     best_res  <- NULL
     for (cand in names(weights)) {
       r <- all_results[[pathogen]][[analysis]][[cand]]
-      if (is.null(r) || isTRUE(r$skipped) || is.null(r$fit)) next
-      if (!.fit_has_converged(r$fit, rhat_threshold)) next
+      if (!.result_is_usable(r, rhat_threshold)) next
       best_dist <- cand
       best_res  <- r
       break
@@ -557,9 +556,22 @@ dataset_format_group <- function(d) {
     return(if (.is_group_range(d[["freq_lower"]], d[["freq_upper"]], d[["freq_count"]])) "S" else "I")
   }
   if (has("expo_lower", "expo_upper", "event_lower", "event_upper", "freq_count")) return("I")
+  if (has("expo_lower", "expo_upper", "freq_count", "truncation_time")) return("I")
   if (has("min", "max")) return("S")  # range with no median
 
   stop("Dataset has no recognised summary format.", call. = FALSE)
+}
+
+# Counts must be whole numbers and agree with n; as.integer() would otherwise
+# change them silently.
+.check_freq_counts <- function(d, i) {
+  k <- d$freq_count
+  if (!is.numeric(k) || length(k) == 0L || !all(is.finite(k)) || any(k < 1) || any(k != round(k))) {
+    stop("Dataset ", i, ": freq_count must hold positive whole numbers.", call. = FALSE)
+  }
+  if (!is.null(d$n) && d$n != sum(k)) {
+    stop("Dataset ", i, ": n = ", d$n, " but freq_count sums to ", sum(k), ".", call. = FALSE)
+  }
 }
 
 # TRUE when interval rows are the reported ranges of whole groups. That means
@@ -830,6 +842,13 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
 
     } else if (!is.null(d$freq_value) && !is.null(d$freq_count)) {
       # Type 4: frequency table (e.g. delays rounded to whole days)
+      if (length(d$freq_value) != length(d$freq_count)) {
+        stop("Dataset ", i, ": freq_value and freq_count must have the same length", call. = FALSE)
+      }
+      if (!is.numeric(d$freq_value) || !all(is.finite(d$freq_value)) || any(d$freq_value < 0)) {
+        stop("Dataset ", i, ": freq_value must be finite and not negative", call. = FALSE)
+      }
+      .check_freq_counts(d, i)
       n_obs_vec[i]      <- if (!is.null(d$n)) d$n else sum(d$freq_count)
       summary_type[i]   <- 4
       obs_stat1[i]      <- 0  # placeholder
@@ -859,6 +878,7 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
       if (any(d$freq_lower > d$freq_upper)) {
         stop(paste("Dataset", i, ": all freq_lower values must be <= their corresponding freq_upper values"))
       }
+      .check_freq_counts(d, i)
       n_obs_vec[i]      <- if (!is.null(d$n)) d$n else sum(d$freq_count)
       summary_type[i]   <- 5
       obs_stat1[i]      <- 0  # placeholder
@@ -909,6 +929,7 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
                    ": all expo_upper values must be <= their corresponding event_lower values",
                    "(delays must be non-negative)"))
       }
+      .check_freq_counts(d, i)
       n_obs_vec[i]      <- if (!is.null(d$n)) d$n else sum(d$freq_count)
       summary_type[i]   <- 6L
       obs_stat1[i]      <- 0  # placeholder
@@ -944,7 +965,18 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
         stop(paste("Dataset", i,
                    ": all expo_lower values must be <= their corresponding expo_upper values"))
       }
+      if (any(is.na(evl_raw) != is.na(evu_raw))) {
+        stop("Dataset ", i, ": event_lower and event_upper must both be given or both be NA",
+             call. = FALSE)
+      }
       obs_mask <- !is.na(evl_raw)
+      if (!is.null(d$event_observed) &&
+          (length(d$event_observed) != n_len || !all(d$event_observed %in% c(0, 1)) ||
+           any((d$event_observed == 1) != obs_mask))) {
+        stop("Dataset ", i, ": event_observed must be 1 for rows with an event window and 0 for ",
+             "rows without one", call. = FALSE)
+      }
+      .check_freq_counts(d, i)
       if (any(obs_mask & (evl_raw > evu_raw), na.rm = TRUE)) {
         stop(paste("Dataset", i,
                    ": all event_lower values must be <= their corresponding event_upper values"))
@@ -3337,7 +3369,31 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
   if (!is.null(result$error)) {
     return(!retry_failed && (is.null(result$datasets) || identical(result$datasets, datasets)))
   }
+  if (is.null(result$fit) && !isTRUE(result$skipped)) return(FALSE)
   identical(result$datasets, datasets)
+}
+
+# Can a secondary script reuse a stored entry? `run_key` holds everything the
+# entry depends on (data, Stan model version, sampling settings).
+.run_is_current <- function(stored, run_key) {
+  !is.null(stored) && identical(stored$run_key, run_key) &&
+    (!is.null(stored$fit) || isTRUE(stored$skipped) || isTRUE(stored$identical_likelihood))
+}
+
+# The one set of datasets every family is fitted to in the headline analysis,
+# i.e. those kept by every family's own checks. `kept` is a named list of dataset
+# lists. Generalised gamma only counts if it would be fitted, both before and
+# after its own list is applied. NULL if a family that counts has no result.
+.common_filtered_datasets <- function(datasets, kept) {
+  common <- function(fams) {
+    if (any(vapply(kept[fams], is.null, logical(1)))) return(NULL)
+    datasets[Reduce(intersect, lapply(kept[fams], names), names(datasets))]
+  }
+  gg_fitted <- function(d) length(d) > 0L && should_attempt_gg(d, verbose = FALSE)
+  base <- common(setdiff(names(kept), "gengamma"))
+  if (!"gengamma" %in% names(kept) || !gg_fitted(base)) return(base)
+  with_gg <- common(names(kept))
+  if (is.null(with_gg) || gg_fitted(with_gg)) with_gg else base
 }
 
 # Do cached pre_inference_checks() results belong to these input datasets?
@@ -3411,6 +3467,10 @@ fit_corpus_parallel <- function(tasks, chains_per_fit = 4, reserve_cores = 4,
                                   rhat_target = 1.05, on_complete = NULL,
                                   task_timeout_secs = 90 * 60) {
   total_cores <- parallel::detectCores()
+  if (is.na(total_cores)) {
+    message("fit_corpus_parallel: core count unknown, running one fit at a time.")
+    total_cores <- reserve_cores + chains_per_fit
+  }
   usable_cores <- max(total_cores - reserve_cores, chains_per_fit)
   n_concurrent <- max(floor(usable_cores / chains_per_fit), 1)
   message(sprintf(

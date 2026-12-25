@@ -611,6 +611,10 @@ if (!file.exists(model_weights_file))
        "\nPre-compute via: mw <- compute_pathogen_model_bayes_factors(all_results); ",
        "saveRDS(mw, 'results/model_weights.rds')")
 
+if (isTRUE(file.mtime(model_weights_file) <
+           file.mtime(here::here("results", "main_results.rds"))))
+  stop("model_weights.rds is older than main_results.rds. Recompute it as in CM_workflow.R.")
+
 main_model_weights <- readRDS(model_weights_file)
 
 # For each ablation pathogen, extract the highest-weight distribution from

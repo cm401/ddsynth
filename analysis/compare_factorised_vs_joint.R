@@ -64,6 +64,11 @@ dir.create(OUTPUT_DIR, showWarnings = FALSE)
 # Wipe joint results and refit from scratch when TRUE.
 FORCE_RERUN <- FALSE
 
+# Stored joint fits made from other data, Stan code or settings. "stop" ends the
+# run before fitting, "refit" replaces them.
+OLD_FITS <- "stop"
+OLD_FITS <- match.arg(OLD_FITS, c("stop", "refit"))
+
 
 # ── 2. Compile Stan models ────────────────────────────────────────────────────
 
@@ -98,6 +103,33 @@ if (!FORCE_RERUN && file.exists(OUTPUT_FILE)) {
   joint_results <- list()
 }
 
+# Everything a stored joint fit depends on.
+.model_md5 <- unname(tools::md5sum(system.file("stan", c(
+  "hierarchical_data_synthesis_summary_stats_joint.stan",
+  "hierarchical_data_synthesis_summary_stats_joint_shared_phi.stan"), package = "ddsynth")))
+.run_key <- function(stan_data, fact_fit) {
+  list(stan_data = stan_data, model_md5 = .model_md5,
+       per_study_phi = "phi0" %in% fact_fit@model_pars,
+       settings = list(CHAINS, ITER, WARMUP, THIN, SEED, CONTROL))
+}
+
+# Fits saved before the joint model gained its panel counts, or before the
+# covariates, lack those fields.
+.joint_stan_data <- function(fact) ensure_covariate_fields(ensure_joint_panel_fields(fact$stan_data))
+
+old_fits <- character(0)
+for (p in names(joint_results)) for (d in names(joint_results[[p]])) {
+  fact <- main_results[[p]][[ANALYSIS_LABEL]][[d]]
+  key  <- if (!is.null(fact$fit) && !is.null(fact$stan_data)) .run_key(.joint_stan_data(fact), fact$fit)
+  if (.run_is_current(joint_results[[p]][[d]], key)) next
+  if (!is.null(joint_results[[p]][[d]]$fit)) old_fits <- c(old_fits, paste(p, d, sep = "/"))
+  joint_results[[p]][[d]] <- NULL
+}
+if (length(old_fits) > 0L && OLD_FITS == "stop")
+  stop(length(old_fits), " stored joint fit(s) used other data, Stan code or settings, e.g. ",
+       paste(utils::head(old_fits, 5), collapse = ", "), ". Set OLD_FITS to \"refit\" to replace ",
+       "them. Nothing was fitted or overwritten.", call. = FALSE)
+
 
 # ── 5. Helper functions ───────────────────────────────────────────────────────
 
@@ -125,16 +157,22 @@ if (!FORCE_RERUN && file.exists(OUTPUT_FILE)) {
                else
                  NA_character_
 
+  # Table 1's definition of the predictive median and P95.
+  pred <- tryCatch(.predictive_draws(fit, dist_name), error = function(e) {
+    message("  [WARN] no predictive quantiles for ", dist_name, ": ", conditionMessage(e))
+    list(median = NA_real_, q95 = NA_real_)
+  })
+
   list(
-    pred_median_fmt = .fmt(sims$pred_median, digits = 1L),
-    pred_q95_fmt    = .fmt(sims$pred_q95,    digits = 1L),
+    pred_median_fmt = .fmt(pred$median, digits = 1L),
+    pred_q95_fmt    = .fmt(pred$q95,    digits = 1L),
     mu0_fmt         = .fmt(sims$mu0,         digits = 2L),
     phi_fmt         = .fmt(.population_phi_draws(sims), digits = 2L),
     tau_fmt         = tau_fmt,
     kappa_fmt       = kappa_fmt,
     # Raw posterior medians for computing deltas
-    pred_median_med = median(sims$pred_median[is.finite(sims$pred_median)]),
-    pred_q95_med    = median(sims$pred_q95[is.finite(sims$pred_q95)]),
+    pred_median_med = median(pred$median[is.finite(pred$median)]),
+    pred_q95_med    = median(pred$q95[is.finite(pred$q95)]),
     mu0_med         = median(sims$mu0),
     phi_med         = median(.population_phi_draws(sims)),
     tau_med         = if (n_datasets >= 5L) median(sims$tau) else NA_real_
@@ -175,28 +213,13 @@ for (pathogen in pathogens) {
       next
     }
 
-    # Skip if already fitted in a previous run, but retry prior failures
-    # (where the entry exists but fit = NULL due to a sampling error).
-    existing_joint <- joint_results[[pathogen]][[dist_name]]
-    if (!is.null(existing_joint)) {
-      if (isTRUE(existing_joint$identical_likelihood)) {
-        message("\n  [SKIP] ", pathogen, " / ", dist_name,
-                " — identical-likelihood sentinel already in results.")
-        next
-      }
-      if (!is.null(existing_joint$fit)) {
-        message("\n  [SKIP] ", pathogen, " / ", dist_name,
-                " — joint fit already in results.")
-        next
-      }
-      message("\n  [RETRY] ", pathogen, " / ", dist_name,
-              " — previous entry has no fit; retrying.")
+    # Outdated and failed entries were removed in section 4.
+    if (!is.null(joint_results[[pathogen]][[dist_name]])) {
+      message("\n  [SKIP] ", pathogen, " / ", dist_name, ": already in results.")
+      next
     }
 
-    # Fits saved before the joint model gained its composite-quadrature panel
-    # counts carry a stan_data without n_panels_joint*; derive them rather
-    # than failing to initialise.
-    stan_data <- ensure_covariate_fields(ensure_joint_panel_fields(existing_fact$stan_data))
+    stan_data <- .joint_stan_data(existing_fact)
     n_type12  <- sum(stan_data$summary_type %in% c(1L, 2L))
 
     # When no type-1/2 datasets are present the two likelihoods are identical;
@@ -206,7 +229,8 @@ for (pathogen in pathogens) {
               " — no type-1/2 datasets; likelihoods identical; storing sentinel.")
       joint_results[[pathogen]][[dist_name]] <- list(
         identical_likelihood = TRUE,
-        stan_data            = stan_data
+        stan_data            = stan_data,
+        run_key              = .run_key(stan_data, existing_fact$fit)
       )
       next
     }
@@ -237,7 +261,8 @@ for (pathogen in pathogens) {
     joint_results[[pathogen]][[dist_name]] <- list(
       fit                  = fit_joint,
       stan_data            = stan_data,
-      identical_likelihood = FALSE
+      identical_likelihood = FALSE,
+      run_key              = .run_key(stan_data, existing_fact$fit)
     )
 
     # Persist after each fit so a crash does not lose earlier work.
@@ -295,6 +320,11 @@ for (pathogen in pathogens) {
       joint_summ <- NULL
       note <- "joint fit unavailable"
     }
+    poor <- c("factorised", "joint")[c(!.result_is_usable(fact_res),
+                                       !is.null(joint_res$fit) && !.result_is_usable(joint_res))]
+    if (length(poor) > 0L)
+      note <- paste(c(note[nzchar(note)], paste("poor convergence:", paste(poor, collapse = ", "))),
+                    collapse = "; ")
 
     row <- data.frame(
       pathogen    = pathogen,
