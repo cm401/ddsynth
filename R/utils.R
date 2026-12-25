@@ -42,7 +42,7 @@ check_scalar <- function(x, arg = deparse(substitute(x))) {
 #'
 #' @param fit A `stanfit` object returned by [rstan::sampling()].
 #' @param dist_name Character string: `"lognormal"`, `"gamma"`, `"weibull"`,
-#'   `"burr12"` (Burr Type XII), or `"gengamma"` (Generalised Gamma, Prentice
+#'   `"burr"` (Burr Type XII), or `"gg"` (Generalised Gamma, Prentice
 #'   parameterisation).
 #' @param x_seq Numeric vector of evaluation points (default: 500 points on
 #'   `[0, 30]`).
@@ -151,9 +151,9 @@ compute_predictive_cdf <- function(fit, dist_name, x_seq = seq(0, 30, length.out
         cdf_l[l, ] <- pgamma(gamma_shape * exp(kappa * w),
                              shape = gamma_shape, rate = 1)
       } else {
-        stop(sprintf(
+        stop(sprintf(paste0(
           "compute_predictive_cdf: unknown dist_name '%s'. ",
-          "Must be one of: 'lognormal', 'gamma', 'weibull', 'burr', 'gg'.",
+          "Must be one of: 'lognormal', 'gamma', 'weibull', 'burr', 'gg'."),
           dist_name
         ), call. = FALSE)
       }
@@ -298,6 +298,26 @@ compute_pathogen_exceedance_table <- function(all_results, model_weights = NULL,
 # Extract quantiles from CDF
 # -------------------------- 
 
+# x at which each posterior draw's CDF crosses p. A draw that has not reached
+# p by the end of the grid is set to max(x_seq), not dropped: dropping it would
+# remove the largest values and pull upper limits down.
+.cdf_crossings <- function(cdf_mat, x_seq, p) {
+  apply(cdf_mat, 1, function(cdf_row) {
+    ok <- is.finite(cdf_row)
+    if (!any(ok)) return(NA_real_)
+    if (max(cdf_row[ok]) < p) return(max(x_seq))
+    if (min(cdf_row[ok]) > p) return(min(x_seq))
+    stats::approx(cdf_row[ok], x_seq[ok], xout = p, ties = "ordered")$y
+  })
+}
+
+# Even grid on [0, x_max] plus a sparse geometric tail to 10 * x_max, so that
+# upper limits of P95 are covered at little extra cost.
+.quantile_grid <- function(x_max, n = 500L, n_tail = 60L) {
+  c(seq(0, x_max, length.out = n),
+    exp(seq(log(x_max), log(10 * x_max), length.out = n_tail + 1L))[-1L])
+}
+
 #' Extract quantiles from a predictive CDF summary
 #'
 #' For each requested probability, finds the x value where the CDF (and its
@@ -331,17 +351,14 @@ extract_quantiles <- function(cdf_summary, probs = c(0.5, 0.95), cdf_mat = NULL)
 
     if (!is.null(cdf_mat)) {
       # For each posterior draw, interpolate the x at which the CDF crosses p.
-      # approx() with rule = 1 returns NA when p lies outside the CDF range
-      # (i.e. x_seq does not extend far enough); na.rm = TRUE handles this
-      # gracefully — but a high NA rate suggests x_seq should be widened.
-      x_at_p <- apply(cdf_mat, 1, function(cdf_row) {
-        approx(x = cdf_row, y = x_seq, xout = p, rule = 1)$y
-      })
+      x_at_p <- .cdf_crossings(cdf_mat, x_seq, p)
 
-      na_frac <- mean(is.na(x_at_p))
-      if (na_frac > 0.05)
+      # Draws beyond the grid are kept at its maximum, so once they reach the
+      # 2.5% upper tail x_high is only a lower limit.
+      na_frac <- mean(cdf_mat[, ncol(cdf_mat)] < p, na.rm = TRUE)
+      if (na_frac > 0.025)
         warning(sprintf(
-          "extract_quantiles: %.0f%% of draws did not reach p = %.2f within x_seq. Consider increasing max(x_seq) in compute_predictive_cdf().",
+          "extract_quantiles: %.1f%% of draws did not reach p = %.2f within x_seq. Consider increasing max(x_seq) in compute_predictive_cdf().",
           na_frac * 100, p
         ))
 
@@ -966,16 +983,16 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
   n_panels_stat3 <- integer(n_datasets)
   for (i in seq_len(n_datasets)) {
     if (summary_type[i] == 1L) {
-      k_median <- (n_obs_vec[i] + 1L) %/% 2L
+      k_median <- (n_obs_vec[i] + 1) / 2
       phi_guess <- .mom_phi_guess(datasets[[i]], dist_type, custom_priors$log_kappa_mean)
       n_panels_stat1[i] <- .order_stat_n_panels(obs_stat1[i], n_obs_vec[i], k_median, resolution_vec[i], dist_type, phi_guess, exp(custom_priors$log_kappa_mean))
       n_panels_stat2[i] <- .order_stat_n_panels(obs_stat2[i], n_obs_vec[i], 1L,        resolution_vec[i], dist_type, phi_guess, exp(custom_priors$log_kappa_mean))
       n_panels_stat3[i] <- .order_stat_n_panels(obs_stat3[i], n_obs_vec[i], n_obs_vec[i], resolution_vec[i], dist_type, phi_guess, exp(custom_priors$log_kappa_mean))
     } else if (summary_type[i] == 2L) {
       n <- n_obs_vec[i]
-      k_median <- (n + 1L) %/% 2L
-      k_q25 <- max((n + 1L) %/% 4L, 1L)
-      k_q75 <- min(max((3L * (n + 1L)) %/% 4L, k_q25 + 1L), n)
+      k_median <- (n + 1) / 2
+      k_q25 <- max((n + 1) / 4, 1)
+      k_q75 <- min(3 * (n + 1) / 4, n)
       phi_guess <- .mom_phi_guess(datasets[[i]], dist_type, custom_priors$log_kappa_mean)
       n_panels_stat1[i] <- .order_stat_n_panels(obs_stat1[i], n, k_median, resolution_vec[i], dist_type, phi_guess, exp(custom_priors$log_kappa_mean))
       n_panels_stat2[i] <- .order_stat_n_panels(obs_stat2[i], n, k_q25,    resolution_vec[i], dist_type, phi_guess, exp(custom_priors$log_kappa_mean))
@@ -2001,6 +2018,7 @@ compile_stan_model <- function(model = c("factorised", "joint")) {
 #'       from the leave-one-out fits.}
 #'     \item{`datasets`}{The input `datasets` list, filtered to remove flagged
 #'       datasets when `filter = TRUE`, otherwise identical to the input.}
+#'     \item{`input_datasets`}{The input `datasets` list, unfiltered.}
 #'   }
 #' @export
 pre_inference_checks <- function(datasets,
@@ -2009,7 +2027,7 @@ pre_inference_checks <- function(datasets,
                                  custom_priors         = list(),
                                  phi_outlier_threshold = 5,
                                  phi_spread_threshold  = 7,
-                                 phi_grid              = seq(0.5, 50, by = 0.5),
+                                 phi_grid              = NULL,
                                  n_sim                 = 2000,
                                  loo_iter              = 4000,
                                  loo_chains            = 2,
@@ -2021,6 +2039,11 @@ pre_inference_checks <- function(datasets,
                  "4" = "burr12", "5" = "gengamma")[[as.character(dist_type)]]
   stan_data <- prepare_stan_data_from_datasets(datasets, dist_type = dist_type,
                                                custom_priors = custom_priors)
+
+  # phi is a log-SD for lognormal and gen. gamma, a shape for the others
+  if (is.null(phi_grid)) {
+    phi_grid <- if (dist_type %in% c(1, 5)) seq(0.05, 3, by = 0.05) else seq(0.5, 50, by = 0.5)
+  }
 
   results <- list()
 
@@ -2163,6 +2186,13 @@ pre_inference_checks <- function(datasets,
   loc_d_raw_init    <- rep(0, stan_data$n_datasets)
   log_phi_d_raw_init <- rep(0, stan_data$n_datasets)
 
+  # log_prob() and unconstrain_pars() need a fit object; chains = 0 builds one
+  # without sampling.
+  lp_fit <- tryCatch(
+    suppressMessages(rstan::sampling(stan_model, data = stan_data, chains = 0)),
+    error = function(e) NULL
+  )
+
   ll_surface <- purrr::map_dfr(phi_grid, function(phi_val) {
     pars <- list(mu0           = mu0_init,
                  log_tau       = log_tau_init,
@@ -2172,9 +2202,8 @@ pre_inference_checks <- function(datasets,
                  loc_d_raw     = loc_d_raw_init,
                  log_phi_d_raw = log_phi_d_raw_init)
     lp <- tryCatch({
-      rstan::log_prob(stan_model,
-                      rstan::unconstrain_pars(stan_model, data = stan_data, pars = pars),
-                      adjust_transform = TRUE)
+      as.numeric(rstan::log_prob(lp_fit, rstan::unconstrain_pars(lp_fit, pars),
+                                 adjust_transform = TRUE))
     }, error = function(e) NA_real_)
     tibble::tibble(phi = phi_val, log_prob = lp)
   })
@@ -2260,6 +2289,7 @@ pre_inference_checks <- function(datasets,
     datasets
   }
   results$datasets <- datasets_out
+  results$input_datasets <- datasets
 
   # ── Verbose summary ───────────────────────────────────────────────────────
   if (verbose) {
@@ -2922,6 +2952,7 @@ make_stan_init_fn <- function(stan_data) {
       mu0           = stan_data$mu0_mean,
       log_tau       = stan_data$log_tau_mean,
       log_phi0      = stan_data$log_phi_mean,
+      log_phi       = stan_data$log_phi_mean,  # shared-phi models only
       log_omega     = stan_data$log_omega_mean,
       log_kappa     = stan_data$log_kappa_mean,
       loc_d_raw     = rep(0.0, stan_data$n_datasets),
@@ -3105,6 +3136,42 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
   invisible(all_pids)
 }
 
+# Write-then-rename, so a process killed mid-save never leaves a partial .rds.
+.save_rds_atomic <- function(object, file) {
+  tmp <- paste0(file, ".tmp", Sys.getpid())
+  on.exit(unlink(tmp), add = TRUE)
+  saveRDS(object, tmp)
+  if (!file.rename(tmp, file)) stop("could not write ", file, call. = FALSE)
+  invisible(file)
+}
+
+# Read a result file; a missing or unreadable one becomes an error entry.
+.read_rds_safe <- function(file) {
+  if (!file.exists(file)) return(list(error = "no output file written"))
+  tryCatch(suppressWarnings(readRDS(file)),
+           error = function(e) list(error = paste("unreadable result file:", conditionMessage(e))))
+}
+
+# Can a stored fit (or skip marker) be reused for these datasets? Failed fits
+# are only reusable when `retry_failed` is FALSE.
+.result_is_current <- function(result, datasets, retry_failed = TRUE) {
+  if (is.null(result)) return(FALSE)
+  if (!is.null(result$error)) {
+    return(!retry_failed && (is.null(result$datasets) || identical(result$datasets, datasets)))
+  }
+  identical(result$datasets, datasets)
+}
+
+# Do cached pre_inference_checks() results belong to these input datasets?
+# Results without a mom_consistency table come from a check that failed.
+.checks_are_current <- function(checks, datasets) {
+  mom <- checks$mom_consistency
+  if (is.null(mom) || !setequal(mom$dataset, names(datasets))) return(FALSE)
+  if (!is.null(checks$input_datasets)) return(identical(checks$input_datasets, datasets))
+  kept <- names(checks$datasets)
+  all(kept %in% names(datasets)) && identical(checks$datasets, datasets[kept])
+}
+
 #' Fit a list of (dataset, family) tasks concurrently, leaving cores free
 #'
 #' @description
@@ -3134,8 +3201,9 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
 #'   [prepare_stan_data_from_datasets()]), `dist_name` (one of "lognormal",
 #'   "gamma", "weibull", "burr", "gengamma"), `stan_model` (compiled model to
 #'   use for this task - the caller decides hierarchical vs. shared-phi per
-#'   family, see `analysis/main_analysis.R`'s `SHARED_PHI_FAMILIES`), and
-#'   `output_file` (path to save this task's result to).
+#'   family, see `analysis/main_analysis.R`'s `SHARED_PHI_FAMILIES`),
+#'   `output_file` (path to save this task's result to, replacing any existing
+#'   file), and optionally `model_md5` (stored with the result).
 #' @param chains_per_fit Chains used within each individual fit (passed to
 #'   [fit_with_escalation()] tiers implicitly - currently fixed at 4 within
 #'   that function; this argument only affects the core-budget arithmetic
@@ -3171,24 +3239,33 @@ fit_corpus_parallel <- function(tasks, chains_per_fit = 4, reserve_cores = 4,
     total_cores, reserve_cores, n_concurrent, length(tasks)
   ))
 
+  # Records the datasets too, so a resume can tell which data the failure is for.
+  save_error <- function(task, msg) {
+    result <- list(error = msg, datasets = task$datasets, model_md5 = task$model_md5)
+    .save_rds_atomic(result, task$output_file)
+    invisible(result)
+  }
+
   run_task <- function(task) {
     dist_type <- c(lognormal = 1L, gamma = 2L, weibull = 3L, burr = 4L, gengamma = 5L)[[task$dist_name]]
     stan_data <- tryCatch(
       prepare_stan_data_from_datasets(task$datasets, dist_type = dist_type),
       error = function(e) { message("  [", task$label, "] prepare_stan_data failed: ", conditionMessage(e)); NULL }
     )
-    if (is.null(stan_data)) { saveRDS(list(error = "prepare_stan_data failed"), task$output_file); return(invisible(NULL)) }
+    if (is.null(stan_data)) { save_error(task, "prepare_stan_data failed"); return(invisible(NULL)) }
     stan_data <- update_phi_prior(stan_data, task$datasets)
 
     res <- tryCatch(
       fit_with_escalation(stan_data, task$stan_model, rhat_target = rhat_target, verbose = TRUE),
       error = function(e) { message("  [", task$label, "] fit_with_escalation failed: ", conditionMessage(e)); NULL }
     )
-    out <- if (is.null(res)) list(error = "fit_with_escalation failed") else
+    if (is.null(res)) { save_error(task, "fit_with_escalation failed"); return(invisible(NULL)) }
+    .save_rds_atomic(
       list(fit = res$fit, stan_data = stan_data, datasets = task$datasets, tier = res$tier_label,
            max_rhat = res$max_rhat, divergences = res$divergences, converged = res$converged,
-           runtime_secs = res$runtime_secs)
-    saveRDS(out, task$output_file)
+           runtime_secs = res$runtime_secs, model_md5 = task$model_md5),
+      task$output_file
+    )
     invisible(NULL)
   }
 
@@ -3200,6 +3277,8 @@ fit_corpus_parallel <- function(tasks, chains_per_fit = 4, reserve_cores = 4,
     if (length(pending) == 0) return(invisible(FALSE))
     task <- pending[[1]]
     pending <<- pending[-1]
+    # An older result must not be mistaken for this run's if the task dies.
+    unlink(c(task$output_file, Sys.glob(paste0(task$output_file, ".tmp*"))))
     job <- parallel::mcparallel(run_task(task), silent = TRUE)
     pid <- as.character(job$pid)
     in_flight[[pid]]  <<- task
@@ -3229,7 +3308,7 @@ fit_corpus_parallel <- function(tasks, chains_per_fit = 4, reserve_cores = 4,
     done <- parallel::mccollect(wait = FALSE)
     for (pid in intersect(names(done), names(in_flight))) {
       task <- in_flight[[pid]]
-      result <- if (file.exists(task$output_file)) readRDS(task$output_file) else list(error = "no output file written")
+      result <- .read_rds_safe(task$output_file)
       finish_task(pid, result)
     }
 
@@ -3243,10 +3322,12 @@ fit_corpus_parallel <- function(tasks, chains_per_fit = 4, reserve_cores = 4,
     for (pid in timed_out) {
       task <- in_flight[[pid]]
       killed <- .kill_process_tree(pid)
-      message(sprintf("  [fit_corpus_parallel] TIMEOUT after %ds, killed pid %s and %d descendant(s): %s",
+      message(sprintf("  [fit_corpus_parallel] TIMEOUT after %.0fs, killed pid %s and %d descendant(s): %s",
                        task_timeout_secs, pid, length(killed) - 1L, task$label))
-      result <- list(error = sprintf("timed out after %ds", task_timeout_secs))
-      if (!file.exists(task$output_file)) saveRDS(result, task$output_file)
+      unlink(Sys.glob(paste0(task$output_file, ".tmp*")))
+      # The task may have finished saving just before it was killed.
+      result <- if (file.exists(task$output_file)) .read_rds_safe(task$output_file) else
+        save_error(task, sprintf("timed out after %ds", as.integer(task_timeout_secs)))
       finish_task(pid, result)
     }
 
@@ -3272,7 +3353,7 @@ merge_parallel_fit_results <- function(output_files, labels) {
       message("merge_parallel_fit_results: missing (not yet run or failed): ", labels[i])
       return(NULL)
     }
-    readRDS(output_files[i])
+    .read_rds_safe(output_files[i])
   }), labels)
 }
 
@@ -4433,14 +4514,14 @@ generate_hierarchical_data_mixed <- function(n_datasets,
     n <- n_obs[d]
     phi_use <- phi_d[d]
     if (summary_type[d] == 1L) {
-      k_median <- (n + 1L) %/% 2L
+      k_median <- (n + 1) / 2
       n_panels_stat1[d] <- .order_stat_n_panels(obs_stat1[d], n, k_median, resolution_vec[d], dist_type_int, phi_use, kappa)
       n_panels_stat2[d] <- .order_stat_n_panels(obs_stat2[d], n, 1L,       resolution_vec[d], dist_type_int, phi_use, kappa)
       n_panels_stat3[d] <- .order_stat_n_panels(obs_stat3[d], n, n,        resolution_vec[d], dist_type_int, phi_use, kappa)
     } else if (summary_type[d] == 2L) {
-      k_median <- (n + 1L) %/% 2L
-      k_q25 <- max((n + 1L) %/% 4L, 1L)
-      k_q75 <- min(max((3L * (n + 1L)) %/% 4L, k_q25 + 1L), n)
+      k_median <- (n + 1) / 2
+      k_q25 <- max((n + 1) / 4, 1)
+      k_q75 <- min(3 * (n + 1) / 4, n)
       n_panels_stat1[d] <- .order_stat_n_panels(obs_stat1[d], n, k_median, resolution_vec[d], dist_type_int, phi_use, kappa)
       n_panels_stat2[d] <- .order_stat_n_panels(obs_stat2[d], n, k_q25,    resolution_vec[d], dist_type_int, phi_use, kappa)
       n_panels_stat3[d] <- .order_stat_n_panels(obs_stat3[d], n, k_q75,    resolution_vec[d], dist_type_int, phi_use, kappa)

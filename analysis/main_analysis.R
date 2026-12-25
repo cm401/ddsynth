@@ -30,9 +30,8 @@
 # (results/main_analysis_tasks/), independent of the merged
 # results/main_results.rds written once at the end - so a crash partway
 # through only loses fits that hadn't completed yet, not the whole run, and
-# re-running the script skips any (pathogen, analysis, distribution) triple
-# whose task file (or, from before this restructuring, whose merged-results
-# entry) already exists.
+# re-running the script reuses any stored fit that succeeded and was made from
+# the same datasets. After editing a Stan file, use FORCE_RERUN.
 # =============================================================================
 
 # load_all() instead of library() so that unexported package objects
@@ -99,6 +98,10 @@ DIST_CODES <- c(lognormal = 1L, gamma = 2L, weibull = 3L, burr = 4L,
 # Leave as character(0) for a normal resume run.
 # Example: FORCE_RERUN <- c("SARS", "MERS")
 FORCE_RERUN <- c()
+
+# Refit tasks whose stored result is a failure or timeout. Set to FALSE to
+# keep known failures (e.g. to avoid repeating 90 minute timeouts).
+RETRY_FAILED <- TRUE
 
 # Distribution fits to skip unconditionally, regardless of data.
 # Specified as a named list: pathogen key -> character vector of dist names.
@@ -191,7 +194,7 @@ subgroup_config <- list(
   ),
   MERS          = list(
     SaudiArabia = list(subgroup = "Saudi Arabia"),
-    SouthKorea  = list(subgroup = "South Korea")
+    SouthKorea  = list(subgroup = "Republic of Korea")
   ),
   Zika          = list(),
   Measles       = list(),
@@ -228,7 +231,6 @@ subgroup_config <- list(
   Smallpox      = list(),
   Flu           = list(
     H1N1 = list(subgroup = 'H1N1'),
-    H3N2 = list(subgroup = 'H3N2'),
     H5N1 = list(subgroup = 'H5N1'),
     InfluenzaA = list(subgroup = 'Influenza A'),
     InfluenzaB = list(subgroup = 'Influenza B'),
@@ -244,6 +246,16 @@ subgroup_config <- list(
     nonseasonal = list(subgroup = 'H5N1')
   )
 )
+
+
+# A label that matches no dataset is a typo, not an empty analysis.
+for (p in names(subgroup_config)) {
+  for (sg in names(subgroup_config[[p]])) {
+    n_match <- length(do.call(filter_datasets, c(list(datasets = pathogen_registry[[p]]),
+                                                 subgroup_config[[p]][[sg]])))
+    if (n_match == 0L) stop("Subgroup '", p, " / ", sg, "' matches no datasets.")
+  }
+}
 
 
 # ── 5. Compile Stan models (once) ─────────────────────────────────────────────
@@ -292,6 +304,9 @@ SHARED_PHI_FAMILIES    <- c("gamma")
 # (data prep, phi-prior update, and the escalation ladder itself are now
 # handled inside fit_corpus_parallel()/fit_with_escalation(), R/utils.R)
 
+# Identifies the Stan code behind each stored fit.
+.model_md5 <- unname(c(tools::md5sum(stan_file), tools::md5sum(stan_file_shared_phi)))
+
 .model_for_family <- function(dist_name) {
   if (dist_name %in% SHARED_PHI_FAMILIES) stan_model_shared_phi else stan_model
 }
@@ -321,15 +336,19 @@ if (length(FORCE_RERUN) > 0) {
   if (length(unknown) > 0)
     warning("FORCE_RERUN contains unrecognised pathogen(s): ",
             paste(unknown, collapse = ", "), call. = FALSE)
-  for (p in intersect(FORCE_RERUN, names(all_results))) {
-    message("Force-rerun: clearing stored results for '", p, "'.")
+  # The task files must go too, or section 9 merges the old fits back in.
+  for (p in intersect(FORCE_RERUN, names(pathogen_registry))) {
+    stale_tasks <- Sys.glob(file.path(TASK_DIR, paste0(p, "__*.rds")))
+    message("Force-rerun: clearing stored results for '", p, "' (",
+            length(stale_tasks), " task file(s)).")
     all_results[[p]] <- NULL
+    unlink(stale_tasks)
   }
 
   # A force-rerun should also recompute pre_inference_checks(), not just the
   # fits - otherwise the cache below would keep serving the old filtered
   # dataset list straight through the "cleared" run.
-  for (p in FORCE_RERUN) {
+  for (p in intersect(FORCE_RERUN, names(pathogen_registry))) {
     stale_checks <- Sys.glob(file.path(CHECKS_DIR, paste0(p, "__*.rds")))
     if (length(stale_checks) > 0) {
       message("Force-rerun: clearing ", length(stale_checks),
@@ -352,6 +371,8 @@ if (length(FORCE_RERUN) > 0) {
 # core budget stays continuously busy instead of idling between pathogens.
 
 tasks <- list()
+checks_failed <- character(0)
+old_models    <- character(0)   # reused fits from another version of the Stan code
 
 for (pathogen in names(pathogen_registry)) {
 
@@ -365,14 +386,9 @@ for (pathogen in names(pathogen_registry)) {
   # ── Build the analysis table for this pathogen ──────────────────────────────
   # For each analysis (all, filtered, subgroups) we need a dataset list.
   #
-  # On a resume run the filtered dataset list and pre_inference_checks() output
-  # are recovered from the previously stored results, avoiding the expensive
-  # Stan optimisation that pre_inference_checks() calls internally.  The checks
-  # are only re-run when no prior filtered result exists (first run, or after a
-  # force-rerun).
-  #
-  # Subgroup dataset lists are similarly recovered from existing results, with
-  # filter_datasets() called only when no prior result is available.
+  # On a resume run the filtered dataset list comes from the cached
+  # pre_inference_checks() output, provided that was computed from the current
+  # corpus. Stored fits are reused under the same condition.
 
   analyses <- list()
 
@@ -389,18 +405,12 @@ for (pathogen in names(pathogen_registry)) {
 
     checks_file <- .checks_file(pathogen, dist_name)
 
-    if (file.exists(checks_file)) {
-      checks_res <- readRDS(checks_file)
-      analyses[["filtered"]]$by_family[[dist_name]] <- list(datasets = checks_res$datasets, checks = checks_res)
-      message("\n  Recovered filtered datasets for ", dist_name, " from cached checks file.")
-      next
-    }
-
     prior <- all_results[[pathogen]][["filtered"]][[dist_name]]
-    if (!is.null(prior$datasets)) {
-      analyses[["filtered"]]$by_family[[dist_name]] <- list(datasets = prior$datasets, checks = prior$checks)
-      message("\n  Recovered filtered datasets for ", dist_name, " from existing results.")
-      if (!is.null(prior$checks)) saveRDS(prior$checks, checks_file)
+    cached <- if (file.exists(checks_file)) .read_rds_safe(checks_file) else prior$checks
+    if (.checks_are_current(cached, datasets_full)) {
+      analyses[["filtered"]]$by_family[[dist_name]] <- list(datasets = cached$datasets, checks = cached)
+      message("\n  Recovered filtered datasets for ", dist_name, " from cached checks.")
+      if (!file.exists(checks_file)) .save_rds_atomic(cached, checks_file)
       next
     }
 
@@ -417,11 +427,17 @@ for (pathogen in names(pathogen_registry)) {
       ),
       error = function(e) {
         message("  [WARN] pre_inference_checks failed for ", dist_name, ": ", conditionMessage(e),
-                " — 'filtered' will use the full dataset for this family.")
-        list(datasets = datasets_full)
+                ". 'filtered' is not fitted for this family; rerun to retry.")
+        NULL
       }
     )
-    saveRDS(checks_res, checks_file)
+    # Not cached: a one-off failure must not become "no datasets removed".
+    if (is.null(checks_res)) {
+      checks_failed <- c(checks_failed, paste(pathogen, dist_name, sep = "/"))
+      analyses[["filtered"]]$by_family[[dist_name]] <- list(datasets = NULL, checks = NULL)
+      next
+    }
+    .save_rds_atomic(checks_res, checks_file)
     analyses[["filtered"]]$by_family[[dist_name]] <- list(datasets = checks_res$datasets, checks = checks_res)
     n_removed <- length(datasets_full) - length(checks_res$datasets)
     if (n_removed > 0) {
@@ -433,32 +449,31 @@ for (pathogen in names(pathogen_registry)) {
     }
   }
 
-  # Subgroup analyses — recover from existing results or build fresh
-  sg_cfg <- subgroup_config[[pathogen]]
-  if (!is.null(sg_cfg) && length(sg_cfg) > 0) {
-    for (sg_name in names(sg_cfg)) {
-      prior_sg <- all_results[[pathogen]][[sg_name]]
-      prior_sg <- if (!is.null(prior_sg)) Filter(Negate(is.null), prior_sg) else list()
+  # Subgroup analyses, always built from the current corpus
+  for (sg_name in names(subgroup_config[[pathogen]])) {
+    sg_datasets <- do.call(filter_datasets, c(list(datasets = datasets_full),
+                                              subgroup_config[[pathogen]][[sg_name]]))
+    analyses[[sg_name]] <- list(datasets = sg_datasets, checks = NULL)
+    message("  Subgroup '", sg_name, "': ", length(sg_datasets), " dataset(s).")
+  }
 
-      if (length(prior_sg) > 0) {
-        analyses[[sg_name]] <- list(datasets = prior_sg[[1]]$datasets, checks = NULL)
-        message("  Subgroup '", sg_name, "': recovered from existing results.")
-      } else {
-        sg_datasets <- tryCatch(
-          do.call(filter_datasets,
-                  c(list(datasets = datasets_full), sg_cfg[[sg_name]])),
-          error = function(e) {
-            message("  [WARN] filter_datasets failed for subgroup '", sg_name,
-                    "': ", conditionMessage(e))
-            NULL
-          }
-        )
-        if (!is.null(sg_datasets) && length(sg_datasets) > 0) {
-          analyses[[sg_name]] <- list(datasets = sg_datasets, checks = NULL)
-          message("  Subgroup '", sg_name, "': ", length(sg_datasets), " dataset(s).")
-        } else {
-          message("  [SKIP] Subgroup '", sg_name, "' yielded 0 datasets.")
-        }
+  # "filtered" is family-specific; other analyses aren't.
+  .datasets_for <- function(label, dist_name) {
+    if (label == "filtered") analyses[["filtered"]]$by_family[[dist_name]]$datasets
+    else analyses[[label]]$datasets
+  }
+
+  # ── Drop stored results that failed or belong to different datasets ─────────
+  for (label in names(analyses)) {
+    for (dist_name in names(DIST_CODES)) {
+      stored <- all_results[[pathogen]][[label]][[dist_name]]
+      if (!is.null(stored) &&
+          !.result_is_current(stored, .datasets_for(label, dist_name), RETRY_FAILED)) {
+        message("  Discarding stored result for ", label, " / ", dist_name,
+                if (is.null(stored$error)) " (datasets changed)." else " (failed earlier).")
+        all_results[[pathogen]][[label]][[dist_name]] <- NULL
+      } else if (!is.null(stored$fit) && !isTRUE(stored$model_md5 %in% .model_md5)) {
+        old_models <- c(old_models, paste(pathogen, label, dist_name, sep = "/"))
       }
     }
   }
@@ -485,12 +500,7 @@ for (pathogen in names(pathogen_registry)) {
 
     for (dist_name in names(DIST_CODES)) {
 
-      # "filtered" is family-specific; other analyses aren't.
-      analysis_datasets <- if (analysis_label == "filtered") {
-        analyses[["filtered"]]$by_family[[dist_name]]$datasets
-      } else {
-        analyses[[analysis_label]]$datasets
-      }
+      analysis_datasets <- .datasets_for(analysis_label, dist_name)
 
       if (length(analysis_datasets) == 0) {
         message("\n  [SKIP] ", analysis_label, " / ", dist_name, ": 0 datasets remaining.")
@@ -600,6 +610,7 @@ for (pathogen in names(pathogen_registry)) {
         datasets    = analysis_datasets,
         stan_model  = task_stan_model,
         output_file = out_file,
+        model_md5   = .model_md5[if (identical(task_stan_model, stan_model)) 1L else 2L],
         checks      = if (analysis_label == "filtered") {
           analyses[["filtered"]]$by_family[[dist_name]]$checks
         } else {
@@ -607,41 +618,33 @@ for (pathogen in names(pathogen_registry)) {
         }
       )
 
-      if (file.exists(out_file)) {
-        # Completed in an earlier (possibly interrupted) run of this script,
-        # but not yet merged into all_results below - merge it, don't refit.
-        message("\n  [RESUME] ", task$label, " — task file already exists, will merge without refitting.")
-      } else {
-        message("\n  [QUEUE] ", task$label, "  (n_datasets = ", length(analysis_datasets), ")")
-      }
       tasks[[length(tasks) + 1]] <- task
     }
   }
 }
 
-# ── 9. Merge already-done tasks (from an earlier interrupted run) up front ───
-# Tasks whose output file already exists (see [RESUME] above) are excluded
-# from dispatch in section 10, but still need merging in - do that now so
-# main_results.rds reflects everything on disk even before any new fitting
-# happens this run.
+# ── 9. Merge already-done tasks up front ─────────────────────────────────────
+# A task file is reused only if it holds a successful fit to the same datasets
+# (or a known failure, when RETRY_FAILED is FALSE). Everything else is refitted
+# and fit_corpus_parallel() replaces the old file.
 
-for (task in tasks) {
-  if (file.exists(task$output_file) && is.null(all_results[[task$pathogen]][[task$analysis_label]][[task$dist_name]])) {
-    result <- readRDS(task$output_file)
-    if (is.null(result$error)) result$checks <- task$checks
-    all_results[[task$pathogen]][[task$analysis_label]][[task$dist_name]] <- result
-  }
+needs_fit <- logical(length(tasks))
+for (i in seq_along(tasks)) {
+  task   <- tasks[[i]]
+  result <- if (file.exists(task$output_file)) .read_rds_safe(task$output_file) else NULL
+  needs_fit[i] <- !.result_is_current(result, task$datasets, RETRY_FAILED)
+  if (needs_fit[i]) next
+  if (!identical(result$model_md5, task$model_md5)) old_models <- c(old_models, task$label)
+  if (is.null(result$error)) result$checks <- task$checks
+  all_results[[task$pathogen]][[task$analysis_label]][[task$dist_name]] <- result
 }
-saveRDS(all_results, OUTPUT_FILE)
+rm(result)
+to_fit <- tasks[needs_fit]
 
-# ── 10. Dispatch every remaining task, saving as each one completes ─────────
-# fit_corpus_parallel()'s on_complete callback fires in this (parent) process
-# the moment each individual task finishes - not batched, not deferred to the
-# end - so results/main_results.rds is never more than one fit's worth of
-# work behind, and stopping the run part-way through loses at most whatever
-# was still mid-fit, never anything already completed.
+# ── 10. Dispatch every remaining task ───────────────────────────────────────
+# Each fit is saved to its own task file as it finishes, so an interrupted run
+# loses only fits in progress. The merged file is written once, at the end.
 
-to_fit <- Filter(function(t) !file.exists(t$output_file), tasks)
 message("\n", strrep("=", 70))
 message(length(tasks), " total (pathogen, analysis, family) combinations queued; ",
         length(to_fit), " need fitting (", length(tasks) - length(to_fit), " already done).")
@@ -654,11 +657,17 @@ if (length(to_fit) > 0) {
     on_complete = function(task, result) {
       if (is.null(result$error)) result$checks <- task$checks
       all_results[[task$pathogen]][[task$analysis_label]][[task$dist_name]] <<- result
-      saveRDS(all_results, OUTPUT_FILE)
-      message("  Saved results to: ", OUTPUT_FILE, " (", task$label, ")")
     }
   )
 }
+.save_rds_atomic(all_results, OUTPUT_FILE)
+
 message("\n", strrep("=", 70))
+if (length(checks_failed) > 0)
+  message("WARNING: pre_inference_checks() failed, so 'filtered' was not fitted for: ",
+          paste(checks_failed, collapse = ", "))
+if (length(old_models) > 0)
+  message("WARNING: ", length(old_models), " reused fit(s) came from a different version of the ",
+          "Stan model. Use FORCE_RERUN to refit them: ", paste(old_models, collapse = ", "))
 message("All done.  Results written to: ", OUTPUT_FILE)
 message(strrep("=", 70))

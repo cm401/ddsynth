@@ -35,7 +35,7 @@ test_that("make_stan_init_fn closure returns a list with required names", {
     )
   )
   init <- make_stan_init_fn(sd)()
-  expect_named(init, c("mu0", "log_tau", "log_phi0", "log_omega", "log_kappa",
+  expect_named(init, c("mu0", "log_tau", "log_phi0", "log_phi", "log_omega", "log_kappa",
                         "loc_d_raw", "log_phi_d_raw"),
                ignore.order = TRUE)
 })

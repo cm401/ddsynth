@@ -277,10 +277,10 @@ extract_summary <- function(fit, label) {
     model     = label,
     parameter = c("mu0 (log-mean)", "phi (log-SD)"),
     true_val  = c(true_mu, true_sigma),
-    post_mean = c(mean(sims$mu0),       mean(sims$phi)),
-    post_med  = c(median(sims$mu0),     median(sims$phi)),
-    ci_low    = c(quantile(sims$mu0, 0.025), quantile(sims$phi, 0.025)),
-    ci_high   = c(quantile(sims$mu0, 0.975), quantile(sims$phi, 0.975))
+    post_mean = c(mean(sims$loc_d[, 1]),       mean(sims$phi_d[, 1])),
+    post_med  = c(median(sims$loc_d[, 1]),     median(sims$phi_d[, 1])),
+    ci_low    = c(quantile(sims$loc_d[, 1], 0.025), quantile(sims$phi_d[, 1], 0.025)),
+    ci_high   = c(quantile(sims$loc_d[, 1], 0.975), quantile(sims$phi_d[, 1], 0.975))
   )
 }
 
@@ -306,8 +306,8 @@ draws_dc    <- rstan::extract(fit_dc)
 draws_naive <- rstan::extract(fit_naive)
 
 posterior_df <- bind_rows(
-  data.frame(model = "Type 6 (correct)", mu0 = draws_dc$mu0,    phi = draws_dc$phi),
-  data.frame(model = "Type 5 (naive)",   mu0 = draws_naive$mu0, phi = draws_naive$phi)
+  data.frame(model = "Type 6 (correct)", mu0 = draws_dc$loc_d[, 1],    phi = draws_dc$phi_d[, 1]),
+  data.frame(model = "Type 5 (naive)",   mu0 = draws_naive$loc_d[, 1], phi = draws_naive$phi_d[, 1])
 )
 
 p_mu0 <- ggplot(posterior_df, aes(x = mu0, fill = model, colour = model)) +

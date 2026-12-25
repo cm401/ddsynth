@@ -19,8 +19,9 @@ fit_corpus_parallel(
 \code{\link[=prepare_stan_data_from_datasets]{prepare_stan_data_from_datasets()}}), \code{dist_name} (one of "lognormal",
 "gamma", "weibull", "burr", "gengamma"), \code{stan_model} (compiled model to
 use for this task - the caller decides hierarchical vs. shared-phi per
-family, see \code{analysis/main_analysis.R}'s \code{SHARED_PHI_FAMILIES}), and
-\code{output_file} (path to save this task's result to).}
+family, see \code{analysis/main_analysis.R}'s \code{SHARED_PHI_FAMILIES}),
+\code{output_file} (path to save this task's result to, replacing any existing
+file), and optionally \code{model_md5} (stored with the result).}
 
 \item{chains_per_fit}{Chains used within each individual fit (passed to
 \code{\link[=fit_with_escalation]{fit_with_escalation()}} tiers implicitly - currently fixed at 4 within

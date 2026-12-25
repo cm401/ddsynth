@@ -35,16 +35,17 @@ Produces a two-panel diagnostic plot:
 }
 \details{
 \describe{
-\item{Panel A -- Truncation envelope}{Individual observed delays vs onset
-date, overlaid with posterior median quantile curves (50th, 75th, 95th
+\item{Panel A, truncation envelope}{Individual observed delays vs exposure
+date (window midpoint), overlaid with posterior median quantile curves (50th, 75th, 95th
 percentile) of the delay distribution \emph{truncated} at each individual's
 maximum observable delay (\code{T - expo_mid}).  If points track the
 envelope, truncation accounts for the apparent shortening of delays
 over time.  If points fall systematically below the envelope, delays
 are genuinely shrinking faster than truncation predicts.}
-\item{Panel B -- PIT over time}{Probability integral transform values
+\item{Panel B, PIT over time}{Probability integral transform values
 \eqn{F_D(d_i) / F_D(T - x_i)} for each observed case plotted against
-onset date.  Under the null (truncation only, no trend) PIT values are
+exposure date.  Exposure is used because the null holds given
+exposure; given onset, long delays cluster at late dates by construction.  Under the null (truncation only, no trend) PIT values are
 approximately Uniform(0, 1) with no temporal pattern.  A downward loess
 trend indicates a genuine reduction in delays over time.}
 }

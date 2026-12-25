@@ -210,12 +210,21 @@ message(strrep("=", 70))
 
 # ── 6. Compile Stan model ─────────────────────────────────────────────────────
 
-stan_file <- system.file("stan",
-                         "hierarchical_data_synthesis_summary_stats.stan",
-                         package = "ddsynth")
-if (!nzchar(stan_file))
-  stop("Stan file 'hierarchical_data_synthesis_summary_stats.stan' not found.")
-stan_model <- rstan::stan_model(stan_file)
+# Same dispatch as main_analysis.R: gamma, and Burr XII when its per-study
+# dispersion is not reliable, use the shared-phi model.
+.compile <- function(file) {
+  path <- system.file("stan", file, package = "ddsynth")
+  if (!nzchar(path)) stop("Stan file '", file, "' not found.")
+  rstan::stan_model(path)
+}
+stan_model            <- .compile("hierarchical_data_synthesis_summary_stats.stan")
+stan_model_shared_phi <- .compile("hierarchical_data_synthesis_summary_stats_shared_phi.stan")
+
+.model_for <- function(datasets, dist_name) {
+  if (dist_name == "gamma" ||
+      (dist_name == "burr" && !burr_phid_reliable(datasets, stan_model, verbose = FALSE)))
+    stan_model_shared_phi else stan_model
+}
 
 
 # ── 7. Fitting helper ─────────────────────────────────────────────────────────
@@ -236,7 +245,7 @@ stan_model <- rstan::stan_model(stan_file)
 
   fit <- tryCatch(
     rstan::sampling(
-      stan_model,
+      .model_for(datasets, dist_name),
       data    = stan_data,
       chains  = CHAINS,
       iter    = ITER,
@@ -339,11 +348,13 @@ for (pathogen in names(eligible_pathogens)) {
       }
 
       if (dist_name == "gamma" &&
-          !gamma_type2_reliable(arm_datasets, verbose = FALSE)) {
+          !(gamma_type2_reliable(arm_datasets, verbose = FALSE) &&
+            gamma_phi_extreme_safe(arm_datasets, verbose = FALSE) &&
+            gamma_shared_phi_reliable(arm_datasets, stan_model_shared_phi, verbose = FALSE))) {
         message("  [SKIP] ", pathogen, " / ", arm,
-                " / gamma — gamma_type2_reliable check.")
+                " / gamma: a gamma reliability check failed.")
         ablation_results[[pathogen]][[arm]][["gamma"]] <-
-          list(skipped = TRUE, reason = "gamma_type2_reliable",
+          list(skipped = TRUE, reason = "gamma_reliability_checks",
                datasets = arm_datasets)
         next
       }

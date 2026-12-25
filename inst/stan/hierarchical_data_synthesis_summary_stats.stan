@@ -118,19 +118,17 @@ functions {
   // tail. Terms with a zero coefficient are omitted explicitly to avoid
   // 0 * (-Inf) = NaN in Stan's autodiff (k==1: coefficient of log_F is 0;
   // k==n: coefficient of log_1mF is 0).
-  real order_stat_logpdf_fun(real x, int n, int k, int dist_type, real loc, real phi, real kappa) {
+  real order_stat_logpdf_fun(real x, int n, real k, int dist_type, real loc, real phi, real kappa) {
     real log_f   = dist_logpdf_fun(x, dist_type, loc, phi, kappa);
     real log_F   = 0.0;
     real log_1mF = 0.0;
     if (k > 1) log_F   = dist_log_cdf_fun(x, dist_type, loc, phi, kappa);
     if (k < n) log_1mF = dist_log_ccdf_fun(x, dist_type, loc, phi, kappa);
 
-    // Order-statistic normalising constant is n!/((k-1)!(n-k)!) = k*choose(n,k),
-    // not choose(n,k) alone (David & Nagaraja, Order Statistics). The extra
-    // log(k) vanishes exactly at k=1 (the minimum), which is why this was easy
-    // to miss - it grows with k, worst at k=n (the maximum), where the correct
-    // coefficient is n but choose(n,n)=1.
-    real log_dens = lchoose(n, k) + log(k) + log_f;
+    // Normalising constant n!/((k-1)!(n-k)!), written with lgamma so that k
+    // may be fractional: an even-n median has rank (n+1)/2, midway between the
+    // two middle values (POINT1_LIKELIHOOD_MATHS.md Part I).
+    real log_dens = lgamma(n + 1) - lgamma(k) - lgamma(n - k + 1) + log_f;
     if (k > 1) log_dens += (k - 1) * log_F;
     if (k < n) log_dens += (n - k) * log_1mF;
     return log_dens;
@@ -178,7 +176,7 @@ functions {
   // resolution only needed to resolve the sharp, large-n order-statistic
   // peaks (COVID-19-scale line lists) that motivated the original 24-panel
   // choice.
-  real order_stat_rounded_loglik_fun(real v, int n, int k, int dist_type, real loc, real phi, real kappa, real resolution, int n_panels) {
+  real order_stat_rounded_loglik_fun(real v, int n, real k, int dist_type, real loc, real phi, real kappa, real resolution, int n_panels) {
     array[7] real t = {-0.9491079123427585, -0.7415311855993945,
                        -0.4058451513773832,  0.0,
                         0.4058451513773832,  0.7415311855993945,
@@ -628,23 +626,20 @@ model {
     int n = n_obs[d];
 
     if (summary_type[d] == 1) {  // median + range (min, max), rounded to `resolution[d]`
-      int k_median = (n + 1) %/% 2;
+      real k_median = (n + 1) / 2.0;
       target += order_stat_rounded_loglik_fun(obs_stat1[d], n, k_median, dist_type, loc, phi, kappa, resolution[d], n_panels_stat1[d]);
       target += order_stat_rounded_loglik_fun(obs_stat2[d], n, 1, dist_type, loc, phi, kappa, resolution[d], n_panels_stat2[d]);
       target += order_stat_rounded_loglik_fun(obs_stat3[d], n, n, dist_type, loc, phi, kappa, resolution[d], n_panels_stat3[d]);
     }
 
     else if (summary_type[d] == 2) {  // median + IQR (q25, q75), rounded to `resolution[d]`
-      int k_median = (n + 1) %/% 2;
+      real k_median = (n + 1) / 2.0;
       target += order_stat_rounded_loglik_fun(obs_stat1[d], n, k_median, dist_type, loc, phi, kappa, resolution[d], n_panels_stat1[d]);
 
-      int k_q25 = (n + 1) %/% 4;
-      if (k_q25 < 1) k_q25 = 1;
+      real k_q25 = fmax((n + 1) / 4.0, 1);
       target += order_stat_rounded_loglik_fun(obs_stat2[d], n, k_q25, dist_type, loc, phi, kappa, resolution[d], n_panels_stat2[d]);
 
-      int k_q75 = (3 * (n + 1)) %/% 4;
-      if (k_q75 <= k_q25) k_q75 = k_q25 + 1;
-      if (k_q75 > n) k_q75 = n;
+      real k_q75 = fmin(3 * (n + 1) / 4.0, n);
       target += order_stat_rounded_loglik_fun(obs_stat3[d], n, k_q75, dist_type, loc, phi, kappa, resolution[d], n_panels_stat3[d]);
     }
 
@@ -728,7 +723,7 @@ model {
           real m3 = lam^3 * kappa * exp(lbeta(kappa - 3.0/phi, 1 + 3.0/phi));
           real m4 = lam^4 * kappa * exp(lbeta(kappa - 4.0/phi, 1 + 4.0/phi));
           mean_d = m1;
-          var_d  = fabs(m2 - m1^2);
+          var_d  = abs(m2 - m1^2);
           mu3    = m3 - 3*m1*m2 + 2*m1^3;
           mu4    = m4 - 4*m1*m3 + 6*m1^2*m2 - 3*m1^4;
         }
@@ -743,7 +738,7 @@ model {
         real m3 = exp(3.0*loc + 6.0*phi/kappa * log(kappa) + lgamma(gamma_shape + 3.0*phi/kappa) - lgamma(gamma_shape));
         real m4 = exp(4.0*loc + 8.0*phi/kappa * log(kappa) + lgamma(gamma_shape + 4.0*phi/kappa) - lgamma(gamma_shape));
         mean_d = m1;
-        var_d  = fabs(m2 - m1^2);
+        var_d  = abs(m2 - m1^2);
         mu3    = m3 - 3*m1*m2 + 2*m1^3;
         mu4    = m4 - 4*m1*m3 + 6*m1^2*m2 - 3*m1^4;
       }
@@ -921,7 +916,7 @@ generated quantities {
         }
         if (kappa * phi > 2.0) {
           real e2 = lam^2 * kappa * exp(lbeta(kappa - 2.0/phi, 1.0 + 2.0/phi));
-          pred_sd = sqrt(fabs(e2 - pred_mean^2));
+          pred_sd = sqrt(abs(e2 - pred_mean^2));
         } else {
           pred_sd = positive_infinity();
         }
@@ -1028,7 +1023,7 @@ generated quantities {
             }
             if (kappa * phi > 2.0) {
               real e2_l = lam_l^2 * kappa * exp(lbeta(kappa - 2.0/phi, 1.0 + 2.0/phi));
-              sds[l] = (kappa * phi > 1.0) ? sqrt(fabs(e2_l - means[l]^2)) : positive_infinity();
+              sds[l] = (kappa * phi > 1.0) ? sqrt(abs(e2_l - means[l]^2)) : positive_infinity();
             } else {
               sds[l] = positive_infinity();
             }
@@ -1056,18 +1051,15 @@ generated quantities {
       int n = n_obs[d];
 
       if (summary_type[d] == 1) {  // median + range
-        int k_median = (n + 1) %/% 2;
+        real k_median = (n + 1) / 2.0;
         log_lik[idx]     = order_stat_rounded_loglik_fun(obs_stat1[d], n, k_median, dist_type, loc, phi, kappa, resolution[d], n_panels_stat1[d]);
         log_lik[idx + 1] = order_stat_rounded_loglik_fun(obs_stat2[d], n, 1, dist_type, loc, phi, kappa, resolution[d], n_panels_stat2[d]);
         log_lik[idx + 2] = order_stat_rounded_loglik_fun(obs_stat3[d], n, n, dist_type, loc, phi, kappa, resolution[d], n_panels_stat3[d]);
 
       } else if (summary_type[d] == 2) {  // median + IQR
-        int k_median = (n + 1) %/% 2;
-        int k_q25    = (n + 1) %/% 4;
-        if (k_q25 < 1) k_q25 = 1;
-        int k_q75    = (3 * (n + 1)) %/% 4;
-        if (k_q75 <= k_q25) k_q75 = k_q25 + 1;
-        if (k_q75 > n) k_q75 = n;
+        real k_median = (n + 1) / 2.0;
+        real k_q25    = fmax((n + 1) / 4.0, 1);
+        real k_q75    = fmin(3 * (n + 1) / 4.0, n);
 
         log_lik[idx]     = order_stat_rounded_loglik_fun(obs_stat1[d], n, k_median, dist_type, loc, phi, kappa, resolution[d], n_panels_stat1[d]);
         log_lik[idx + 1] = order_stat_rounded_loglik_fun(obs_stat2[d], n, k_q25, dist_type, loc, phi, kappa, resolution[d], n_panels_stat2[d]);
@@ -1116,7 +1108,7 @@ generated quantities {
             real m3 = lam^3 * kappa * exp(lbeta(kappa - 3.0/phi, 1 + 3.0/phi));
             real m4 = lam^4 * kappa * exp(lbeta(kappa - 4.0/phi, 1 + 4.0/phi));
             mean_d = m1;
-            var_d  = fabs(m2 - m1^2);
+            var_d  = abs(m2 - m1^2);
             mu3    = m3 - 3*m1*m2 + 2*m1^3;
             mu4    = m4 - 4*m1*m3 + 6*m1^2*m2 - 3*m1^4;
           }
@@ -1128,7 +1120,7 @@ generated quantities {
           real m3 = exp(3.0*loc + 6.0*phi/kappa * log(kappa) + lgamma(gamma_shape + 3.0*phi/kappa) - lgamma(gamma_shape));
           real m4 = exp(4.0*loc + 8.0*phi/kappa * log(kappa) + lgamma(gamma_shape + 4.0*phi/kappa) - lgamma(gamma_shape));
           mean_d = m1;
-          var_d  = fabs(m2 - m1^2);
+          var_d  = abs(m2 - m1^2);
           mu3    = m3 - 3*m1*m2 + 2*m1^3;
           mu4    = m4 - 4*m1*m3 + 6*m1^2*m2 - 3*m1^4;
         }

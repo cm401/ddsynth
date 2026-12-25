@@ -136,7 +136,7 @@ for (dist in distributions) {
   fits[[dist]]           <- fit
   bridge_samples[[dist]] <- bridge_sampler(fit, silent = TRUE)
 
-  print(fit, pars = c("mu0", "tau", "phi",
+  print(fit, pars = c("mu0", "tau", "phi0",
                       "pred_mean", "pred_median", "pred_q90", "pred_q95"))
 }
 ```
@@ -211,7 +211,7 @@ print(diagnostic_df)
 
 ```{r traceplots, fig.width=10, fig.height=8, purl=FALSE}
 tp <- lapply(distributions, function(dist) {
-  traceplot(fits[[dist]], pars = c("mu0", "log_tau", "log_phi"),
+  traceplot(fits[[dist]], pars = c("mu0", "log_tau", "log_phi0"),
             main = paste("Traceplots:", dist))
 })
 names(tp) <- distributions
@@ -258,11 +258,11 @@ summarise_parameters_stan <- function(fit, model_name) {
 
   mu0_draws <- sims$mu0
   tau_draws <- exp(sims$log_tau)
-  phi_draws <- exp(sims$log_phi)
+  phi_draws <- sims$phi0
 
   data.frame(
     model     = model_name,
-    parameter = c("mu0", "tau", "phi"),
+    parameter = c("mu0", "tau", "phi0"),
     mean      = c(mean(mu0_draws), mean(tau_draws), mean(phi_draws)),
     median    = c(median(mu0_draws), median(tau_draws), median(phi_draws)),
     low_2.5   = c(quantile(mu0_draws, 0.025),
@@ -317,7 +317,7 @@ print(p1)
 
 ```{r plot-params, fig.width=6, fig.height=8, purl=FALSE}
 param_plot_data <- param_summaries %>%
-  mutate(parameter = factor(parameter, levels = c("mu0", "tau", "phi")))
+  mutate(parameter = factor(parameter, levels = c("mu0", "tau", "phi0")))
 
 p2 <- ggplot(param_plot_data, aes(x = model, y = mean, color = model)) +
   geom_point(size = 3) +

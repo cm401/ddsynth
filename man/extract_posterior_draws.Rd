@@ -4,18 +4,27 @@
 \alias{extract_posterior_draws}
 \title{Extract posterior draws of distribution parameters from a stanfit object}
 \usage{
-extract_posterior_draws(fit, stan_data)
+extract_posterior_draws(fit, stan_data, dataset = NULL)
 }
 \arguments{
 \item{fit}{A \code{stanfit} object returned by \code{rstan::sampling()}.}
 
 \item{stan_data}{The Stan data list passed to fit (needed for \code{dist_type}).}
+
+\item{dataset}{Optional index of one dataset in the fit. If given, that
+study's own location and dispersion are returned.}
 }
 \value{
-A list with draws of loc (mu0), phi, kappa, and the dist_type integer.
+A list with draws of loc, phi, kappa, and the dist_type integer.
 }
 \description{
 Returns a list with elements \code{loc}, \code{phi}, and \code{kappa}
 (each a vector of posterior draws), plus \code{dist_type} (integer).
 Designed for use with the type-7 temporal diagnostic functions below.
+}
+\details{
+By default the draws follow the same rule as
+\code{\link[=compute_predictive_cdf]{compute_predictive_cdf()}}. With fewer than 5 datasets the population
+parameters are not identified, so the mean of the study-level parameters
+is used (for a single line list, that study's own parameters).
 }

@@ -67,18 +67,14 @@ FORCE_RERUN <- FALSE
 
 # ── 2. Compile Stan models ────────────────────────────────────────────────────
 
-stan_file_fact  <- system.file("stan",
-                               "hierarchical_data_synthesis_summary_stats.stan",
-                               package = "ddsynth")
-stan_file_joint <- system.file("stan",
-                               "hierarchical_data_synthesis_summary_stats_joint.stan",
-                               package = "ddsynth")
-
-message("Compiling factorised Stan model...")
-stan_model_fact  <- rstan::stan_model(stan_file_fact)
-
-message("Compiling joint Stan model...")
-stan_model_joint <- rstan::stan_model(stan_file_joint)
+# Two joint models, matching main_analysis.R's dispatch: per-study phi_d, and
+# shared phi (gamma, and Burr XII where it fell back to shared phi).
+.compile <- function(file) {
+  message("Compiling ", file, "...")
+  rstan::stan_model(system.file("stan", file, package = "ddsynth"))
+}
+stan_model_joint            <- .compile("hierarchical_data_synthesis_summary_stats_joint.stan")
+stan_model_joint_shared_phi <- .compile("hierarchical_data_synthesis_summary_stats_joint_shared_phi.stan")
 
 
 # ── 3. Load main results ──────────────────────────────────────────────────────
@@ -133,14 +129,14 @@ if (!FORCE_RERUN && file.exists(OUTPUT_FILE)) {
     pred_median_fmt = .fmt(sims$pred_median, digits = 1L),
     pred_q95_fmt    = .fmt(sims$pred_q95,    digits = 1L),
     mu0_fmt         = .fmt(sims$mu0,         digits = 2L),
-    phi_fmt         = .fmt(sims$phi,         digits = 2L),
+    phi_fmt         = .fmt(.population_phi_draws(sims), digits = 2L),
     tau_fmt         = tau_fmt,
     kappa_fmt       = kappa_fmt,
     # Raw posterior medians for computing deltas
     pred_median_med = median(sims$pred_median[is.finite(sims$pred_median)]),
     pred_q95_med    = median(sims$pred_q95[is.finite(sims$pred_q95)]),
     mu0_med         = median(sims$mu0),
-    phi_med         = median(sims$phi),
+    phi_med         = median(.population_phi_draws(sims)),
     tau_med         = if (n_datasets >= 5L) median(sims$tau) else NA_real_
   )
 }
@@ -221,7 +217,8 @@ for (pathogen in pathogens) {
 
     fit_joint <- tryCatch(
       rstan::sampling(
-        stan_model_joint,
+        # Same dispersion structure as the factorised fit being compared.
+        if ("phi0" %in% existing_fact$fit@model_pars) stan_model_joint else stan_model_joint_shared_phi,
         data    = stan_data,
         chains  = CHAINS,
         iter    = ITER,

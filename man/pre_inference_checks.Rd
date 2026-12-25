@@ -11,7 +11,7 @@ pre_inference_checks(
   custom_priors = list(),
   phi_outlier_threshold = 5,
   phi_spread_threshold = 7,
-  phi_grid = seq(0.5, 50, by = 0.5),
+  phi_grid = NULL,
   n_sim = 2000,
   loo_iter = 4000,
   loo_chains = 2,
@@ -90,6 +90,7 @@ scan.}
 from the leave-one-out fits.}
 \item{\code{datasets}}{The input \code{datasets} list, filtered to remove flagged
 datasets when \code{filter = TRUE}, otherwise identical to the input.}
+\item{\code{input_datasets}}{The input \code{datasets} list, unfiltered.}
 }
 }
 \description{

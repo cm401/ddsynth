@@ -192,7 +192,8 @@ fit_ll <- rstan::sampling(
   seed    = 42
 )
 
-print(fit_ll, pars = c("mu0", "phi"))
+# One study: its own parameters are identified, the population ones are not
+print(fit_ll, pars = c("loc_d", "phi_d"))
 ```
 
 ## Summarising the posterior
@@ -200,7 +201,7 @@ print(fit_ll, pars = c("mu0", "phi"))
 ```{r posterior-summary, purl=FALSE}
 draws <- rstan::extract(fit_ll)
 
-mean_delay <- exp(draws$mu0 + draws$phi^2 / 2)
+mean_delay <- exp(draws$loc_d[, 1] + draws$phi_d[, 1]^2 / 2)
 
 cat(sprintf(
   "Mean incubation period: %.1f days (95%% CI: %.1f -- %.1f)\n",
@@ -218,8 +219,8 @@ shortening of delays near the analysis date is fully accounted for by the
 model. Two diagnostics address this.
 
 **Panel A -- Truncation envelope**: Individual observed delays are plotted
-against onset date. The coloured curves show model-predicted quantiles of the
-delay distribution *truncated* at the maximum observable delay for that onset
+against exposure date. The coloured curves show model-predicted quantiles of the
+delay distribution *truncated* at the maximum observable delay for that exposure
 date ($T - \text{exposure midpoint}$). If the observed delays track the
 envelope, truncation alone explains the pattern. If delays fall systematically
 below the envelope, there is genuine shortening beyond what truncation predicts.
@@ -323,7 +324,7 @@ fit_joint <- rstan::sampling(
   seed    = 42
 )
 
-print(fit_joint, pars = c("mu0", "phi", "tau"))
+print(fit_joint, pars = c("mu0", "phi0", "tau"))
 ```
 
 With more than 5 datasets, `tau` is identifiable from data and the reported

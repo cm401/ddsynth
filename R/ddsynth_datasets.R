@@ -1280,7 +1280,7 @@ datasets_typhoid <- list(
     source = "Anita (2012), PMID: 22582542"
   ),
   
-  d2 = list(  # Study 2 - USA 1960
+  d2 = list(  # Study 2 - USA 1960 (Louisiana wedding reception)
     freq_value = c( 7, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 29, 30, 31, 32, 34),
     freq_count = c( 1,  2,  1,  1,  4,  1,  4,  1,  4,  1,  1,  3,  2,  2,  2,  2,  1),
     country = "USA",
@@ -1312,7 +1312,7 @@ datasets_typhoid <- list(
     source = "Michel (2005), doi: 10.1007/s10654-005-7454-6"
   ),
   
-  d6 = list(  # Study 6 - Experimental (Naylor 1983)
+  d6 = list(  # Study 6 - Experimental (Naylor 1983), Quailes 10^5, no TAB vaccine
     freq_value = c( 3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 21, 22, 23, 26, 27, 28, 29, 41),
     freq_count = c( 1,  1,  3, 11, 18, 16, 16, 12,  4,  1,  1,  2,  1,  1,  2,  1,  6,  1,  1,  1,  3,  3,  2,  1),
     country = "Mixed",
@@ -1330,7 +1330,7 @@ datasets_typhoid <- list(
     source = "Pradier (2000), PMID: 10947223"
   ),
   
-  d9 = list(  # Study 9 - USA 1925
+  d9 = list(  # Study 9 - USA 1925 (Eaton Rapids)
     freq_value = c( 2,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 28, 41),
     freq_count = c( 1,  1,  3,  1,  1,  4,  2,  1,  4,  2,  1,  2,  1,  1,  4,  4,  1,  1),
     country = "USA",
@@ -1383,22 +1383,8 @@ datasets_typhoid <- list(
     source = "Brooks (2012), doi: 10.1089/fpd.2011.0992"
   ),
   
-  d15 = list(  # Experimental Quailes 10^5, no TAB vaccine - Woodward & Hornick
-    freq_value = c( 3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 21, 22, 23, 26, 27, 28, 29, 41),
-    freq_count = c( 1,  1,  3, 11, 18, 16, 16, 12,  4,  1,  1,  2,  1,  1,  2,  1,  6,  1,  1,  1,  3,  3,  2,  1),
-    country = 'Mixed',
-    subgroup = 'Experimental',
-    source = "Naylor (1983), doi: 10.1016/S0140-6736(83)91395-8"
-  ),
-   
-  d16 = list(  # Louisiana 1960, wedding reception
-    freq_value = c( 7, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 29, 30, 31, 32, 34),
-    freq_count = c( 1,  2,  1,  1,  4,  1,  4,  1,  4,  1,  1,  3,  2,  2,  2,  2,  1),
-    country = "USA",
-    subgroup = 'Other',
-    source = "Caraway (1961), PMID: 13690681"
-  ),
-  
+  # d15 and d16 removed: exact copies of d6 (Naylor 1983) and d2 (Caraway 1961)
+
   d17 = list(  
     freq_value = c( 6,  7,  8,  9, 10, 11, 12, 13, 20),
     freq_count = c( 4,  5,  3,  5,  2,  1,  1,  1,  1),
@@ -1406,14 +1392,8 @@ datasets_typhoid <- list(
     source = "Couper (1956), doi: 10.1016/S0140-6736(56)90818-2"
   ),
   
-  d18 = list(  # Eaton Rapids, USA 1925
-      freq_value = c( 2,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 28, 41),
-      freq_count = c( 1,  1,  3,  1,  1,  4,  2,  1,  4,  2,  1,  2,  1,  1,  4,  4,  1,  1),
-      country = "USA",
-      subgroup = 'Other',
-      source = "Ramsey (1926), PMID: 18011971"
-    ),
-  
+  # d18 removed: exact copy of d9 (Ramsey 1926)
+
   # Tried to parse data from Taylor et al unsuccessfully
   # "Taylor A Jr, Santiago A, Gonzalez-Cortes A, Gangarosa EJ (1974), Am J Epidemiol 100(2):150-57, doi: 10.1093/oxfordjournals.aje.a121330"
 

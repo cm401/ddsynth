@@ -122,7 +122,7 @@
 # dispersion heterogeneity is marginalized: mean of per-draw analytic
 # quantiles, not quantile of the averaged CDF).
 .pred_quantile_draws <- function(cdf_res, p) {
-  apply(cdf_res$cdf_mat, 1, function(cdf_row) stats::approx(cdf_row, cdf_res$summary$x, xout = p)$y)
+  .cdf_crossings(cdf_res$cdf_mat, cdf_res$summary$x, p)
 }
 
 # Extract the eight table cells from a single stanfit object.
@@ -158,7 +158,10 @@
     x_max <- max(10, ceiling(x99 / 5) * 5 + 5L)
 
     cdf_res <- tryCatch(
-      compute_predictive_cdf(fit, cdf_dname, x_seq = seq(0, x_max, length.out = 500L)),
+      # many draws, fewer locations per draw: the 97.5% limit of P95 is far
+      # noisier with the default 500 draws, at the same cost
+      compute_predictive_cdf(fit, cdf_dname, x_seq = .quantile_grid(x_max, 300L, 40L),
+                             n_draws = 4000L, L = 250L),
       error = function(e) NULL
     )
     if (!is.null(cdf_res)) {

@@ -16,7 +16,7 @@ compute_predictive_cdf(
 \item{fit}{A \code{stanfit} object returned by \code{\link[rstan:sampling]{rstan::sampling()}}.}
 
 \item{dist_name}{Character string: \code{"lognormal"}, \code{"gamma"}, \code{"weibull"},
-\code{"burr12"} (Burr Type XII), or \code{"gengamma"} (Generalised Gamma, Prentice
+\code{"burr"} (Burr Type XII), or \code{"gg"} (Generalised Gamma, Prentice
 parameterisation).}
 
 \item{x_seq}{Numeric vector of evaluation points (default: 500 points on
@@ -24,10 +24,11 @@ parameterisation).}
 
 \item{n_draws}{Number of posterior draws to use (default: 500).}
 
-\item{L}{Number of study-level locations to integrate over per draw
-(default: 2000). When \code{n_datasets < 5}, \code{mean(loc_d)} is used directly
-for all \code{L} locations (i.e. no between-study sampling) for consistency
-with the Stan generated quantities block — see
+\item{L}{Number of study-level locations (and, for models with a per-study
+dispersion hierarchy, dispersions) to integrate over per draw (default:
+2000). When \code{n_datasets < 5}, \code{mean(loc_d)} (and \code{mean(phi_d)}, where
+applicable) is used directly for all \code{L} draws (i.e. no between-study
+sampling) for consistency with the Stan generated quantities block — see
 \code{\link[=prepare_stan_data_from_datasets]{prepare_stan_data_from_datasets()}} for details.}
 }
 \value{

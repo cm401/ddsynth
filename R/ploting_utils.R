@@ -996,13 +996,15 @@ generate_matched_moments_plot <- function(burr_kappas = 2,
   x_seq <- seq(0, x_max, length.out = 300L)
 
   # ── Overall (filtered) CDF ─────────────────────────────────────────────────
+  # Quantile intervals use a longer grid than the one plotted.
   cdf_ov <- compute_predictive_cdf(
     result_filtered$fit, cdf_dname,
-    x_seq = x_seq, n_draws = n_draws
+    x_seq = .quantile_grid(x_max, n = 300L), n_draws = n_draws
   )
   q_df <- extract_quantiles(
     cdf_ov$summary, probs = c(0.5, 0.95), cdf_mat = cdf_ov$cdf_mat
   )
+  cdf_ov$summary <- cdf_ov$summary[seq_along(x_seq), ]
   overall_df <- dplyr::mutate(cdf_ov$summary, analysis_ = "Overall")
 
   # ── Subgroup CDFs ──────────────────────────────────────────────────────────
@@ -2066,15 +2068,30 @@ plot_simulation_study_sens_figure <- function(summary_res, base_size = 9) {
 #' (each a vector of posterior draws), plus \code{dist_type} (integer).
 #' Designed for use with the type-7 temporal diagnostic functions below.
 #'
+#' By default the draws follow the same rule as
+#' [compute_predictive_cdf()]. With fewer than 5 datasets the population
+#' parameters are not identified, so the mean of the study-level parameters
+#' is used (for a single line list, that study's own parameters).
+#'
 #' @param fit       A \code{stanfit} object returned by \code{rstan::sampling()}.
 #' @param stan_data The Stan data list passed to fit (needed for \code{dist_type}).
-#' @return A list with draws of loc (mu0), phi, kappa, and the dist_type integer.
+#' @param dataset   Optional index of one dataset in the fit. If given, that
+#'   study's own location and dispersion are returned.
+#' @return A list with draws of loc, phi, kappa, and the dist_type integer.
 #' @export
-extract_posterior_draws <- function(fit, stan_data) {
+extract_posterior_draws <- function(fit, stan_data, dataset = NULL) {
   draws <- rstan::extract(fit)
+  loc_d <- draws[["loc_d"]]
+  phi_d <- draws[["phi_d"]]   # NULL for the shared-phi models
+  if (!is.null(dataset)) {
+    loc_d <- loc_d[, dataset, drop = FALSE]
+    if (!is.null(phi_d)) phi_d <- phi_d[, dataset, drop = FALSE]
+  }
+  study_level <- !is.null(dataset) || ncol(loc_d) < 5L
   list(
-    loc       = as.numeric(draws[["mu0"]]),
-    phi       = as.numeric(.population_phi_draws(draws)),
+    loc       = if (study_level) rowMeans(loc_d) else as.numeric(draws[["mu0"]]),
+    phi       = if (study_level && !is.null(phi_d)) rowMeans(phi_d) else
+      as.numeric(.population_phi_draws(draws)),
     kappa     = as.numeric(draws[["kappa"]]),
     dist_type = stan_data$dist_type
   )
@@ -2113,16 +2130,17 @@ extract_posterior_draws <- function(fit, stan_data) {
 #' Produces a two-panel diagnostic plot:
 #'
 #' \describe{
-#'   \item{Panel A -- Truncation envelope}{Individual observed delays vs onset
-#'     date, overlaid with posterior median quantile curves (50th, 75th, 95th
+#'   \item{Panel A, truncation envelope}{Individual observed delays vs exposure
+#'     date (window midpoint), overlaid with posterior median quantile curves (50th, 75th, 95th
 #'     percentile) of the delay distribution *truncated* at each individual's
 #'     maximum observable delay (\code{T - expo_mid}).  If points track the
 #'     envelope, truncation accounts for the apparent shortening of delays
 #'     over time.  If points fall systematically below the envelope, delays
 #'     are genuinely shrinking faster than truncation predicts.}
-#'   \item{Panel B -- PIT over time}{Probability integral transform values
+#'   \item{Panel B, PIT over time}{Probability integral transform values
 #'     \eqn{F_D(d_i) / F_D(T - x_i)} for each observed case plotted against
-#'     onset date.  Under the null (truncation only, no trend) PIT values are
+#'     exposure date.  Exposure is used because the null holds given
+#'     exposure; given onset, long delays cluster at late dates by construction.  Under the null (truncation only, no trend) PIT values are
 #'     approximately Uniform(0, 1) with no temporal pattern.  A downward loess
 #'     trend indicates a genuine reduction in delays over time.}
 #' }
@@ -2174,11 +2192,11 @@ plot_temporal_trend <- function(dataset, posterior,
 
   # Convert to dates if reference_date is provided
   if (!is.null(reference_date)) {
-    df$onset_date <- reference_date + df$event_mid
-    x_lab <- "Onset date"
+    df$expo_date <- reference_date + df$expo_mid
+    x_lab <- "Exposure date"
   } else {
-    df$onset_date <- df$event_mid
-    x_lab <- "Days from reference"
+    df$expo_date <- df$expo_mid
+    x_lab <- "Exposure (days from reference)"
   }
 
   # ── sample posterior draws ─────────────────────────────────────────────────
@@ -2187,26 +2205,26 @@ plot_temporal_trend <- function(dataset, posterior,
   dist_type  <- posterior$dist_type
 
   # ── Panel A: truncation envelope ──────────────────────────────────────────
-  # For a grid of onset dates, compute posterior-median truncated quantiles.
-  onset_grid <- seq(min(df$onset_date), max(df$onset_date), length.out = 60)
+  # For a grid of exposure dates, compute posterior-median truncated quantiles.
+  expo_grid <- seq(min(df$expo_date), max(df$expo_date), length.out = 60)
 
   if (!is.null(reference_date)) {
-    max_del_grid <- T_val - as.numeric(onset_grid - reference_date)
+    max_del_grid <- T_val - as.numeric(expo_grid - reference_date)
   } else {
-    max_del_grid <- T_val - onset_grid
+    max_del_grid <- T_val - expo_grid
   }
 
   env_list <- lapply(seq_along(probs), function(pi) {
     p <- probs[pi]
     draws_mat <- vapply(draw_idx, function(j) {
-      vapply(seq_along(onset_grid), function(g) {
+      vapply(seq_along(expo_grid), function(g) {
         .trunc_quantile(p, max_del_grid[g],
                         dist_type, posterior$loc[j],
                         posterior$phi[j], posterior$kappa[j])
       }, numeric(1))
-    }, numeric(length(onset_grid)))
+    }, numeric(length(expo_grid)))
     data.frame(
-      onset_date = onset_grid,
+      expo_date = expo_grid,
       q_med      = apply(draws_mat, 1, median, na.rm = TRUE),
       q_lo       = apply(draws_mat, 1, quantile, 0.1, na.rm = TRUE),
       q_hi       = apply(draws_mat, 1, quantile, 0.9, na.rm = TRUE),
@@ -2215,17 +2233,17 @@ plot_temporal_trend <- function(dataset, posterior,
   })
   env_df <- do.call(rbind, env_list)
 
-  pA <- ggplot2::ggplot(df, ggplot2::aes(x = onset_date, y = delay_obs)) +
+  pA <- ggplot2::ggplot(df, ggplot2::aes(x = expo_date, y = delay_obs)) +
     ggplot2::geom_point(alpha = 0.4, size = 1.5, colour = "steelblue") +
     ggplot2::geom_ribbon(
       data = env_df,
-      ggplot2::aes(x = onset_date, ymin = q_lo, ymax = q_hi,
+      ggplot2::aes(x = expo_date, ymin = q_lo, ymax = q_hi,
                    fill = prob_label, y = NULL),
       alpha = 0.15, inherit.aes = FALSE
     ) +
     ggplot2::geom_line(
       data = env_df,
-      ggplot2::aes(x = onset_date, y = q_med, colour = prob_label),
+      ggplot2::aes(x = expo_date, y = q_med, colour = prob_label),
       linewidth = 0.8, inherit.aes = FALSE
     ) +
     ggplot2::scale_colour_brewer(palette = "Dark2", name = "Truncation envelope") +
@@ -2247,7 +2265,7 @@ plot_temporal_trend <- function(dataset, posterior,
 
   df$pit <- pit_vals
 
-  pB <- ggplot2::ggplot(df, ggplot2::aes(x = onset_date, y = pit)) +
+  pB <- ggplot2::ggplot(df, ggplot2::aes(x = expo_date, y = pit)) +
     ggplot2::geom_jitter(alpha = 0.4, size = 1.5, colour = "steelblue",
                          height = 0.01, width = 0) +
     ggplot2::geom_smooth(method = "loess", formula = y ~ x,

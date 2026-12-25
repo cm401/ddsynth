@@ -11,7 +11,8 @@ generate_scenario_library(
   include_freq_table = FALSE,
   include_burr12 = FALSE,
   include_gengamma = FALSE,
-  include_gg_limitation = FALSE
+  include_gg_limitation = FALSE,
+  seed = 20260101L
 )
 }
 \arguments{

@@ -1,0 +1,62 @@
+# Resume and storage helpers behind fit_corpus_parallel() and main_analysis.R.
+
+ds <- list(a = list(median = 5, Q1 = 4, Q3 = 7, n = 20), b = list(mean = 6, sd = 2, n = 30))
+
+test_that("atomic save round-trips, overwrites and leaves no temporary file", {
+  dir <- tempfile(); dir.create(dir); on.exit(unlink(dir, recursive = TRUE))
+  f <- file.path(dir, "x.rds")
+  .save_rds_atomic(1, f); .save_rds_atomic(2, f)
+  expect_equal(readRDS(f), 2)
+  expect_equal(list.files(dir), "x.rds")
+})
+
+test_that("missing and truncated files are read as errors", {
+  f <- tempfile(fileext = ".rds"); on.exit(unlink(f))
+  expect_match(.read_rds_safe(f)$error, "no output file")
+  saveRDS(rnorm(1e4), f)
+  writeBin(readBin(f, "raw", 2000), f)
+  expect_match(.read_rds_safe(f)$error, "unreadable")
+})
+
+test_that("stored results are reused only for the same data and without errors", {
+  ok <- list(fit = 1, datasets = ds)
+  changed <- ds; changed$a$median <- 6
+  expect_true(.result_is_current(ok, ds))
+  expect_false(.result_is_current(ok, changed))
+  expect_false(.result_is_current(ok, ds["a"]))
+  expect_false(.result_is_current(NULL, ds))
+  expect_false(.result_is_current(list(error = "timed out"), ds))
+  expect_true(.result_is_current(list(error = "timed out"), ds, retry_failed = FALSE))
+  expect_false(.result_is_current(list(error = "x", datasets = ds), changed, retry_failed = FALSE))
+})
+
+test_that("cached checks are tied to the datasets they were computed from", {
+  chk <- list(mom_consistency = data.frame(dataset = c("a", "b")), datasets = ds["a"])
+  changed <- ds; changed$a$median <- 6
+  expect_true(.checks_are_current(chk, ds))
+  expect_false(.checks_are_current(chk, changed))
+  expect_false(.checks_are_current(chk, c(ds, list(z = ds$a))))
+  expect_false(.checks_are_current(list(datasets = ds), ds))   # cached failure
+  expect_false(.checks_are_current(NULL, ds))
+  # a change to a dataset the filter removed is seen via input_datasets
+  chk$input_datasets <- ds
+  changed_b <- ds; changed_b$b$mean <- 9
+  expect_true(.checks_are_current(chk, ds))
+  expect_false(.checks_are_current(chk, changed_b))
+})
+
+test_that("fit_corpus_parallel() records timeouts and replaces old files", {
+  skip_on_cran(); skip_on_os("windows")
+  f <- tempfile(fileext = ".rds"); on.exit(unlink(f))
+  saveRDS(list(fit = "old"), f)
+  # stands in for a stuck fit
+  local_mocked_bindings(fit_with_escalation = function(...) Sys.sleep(60))
+  seen <- NULL
+  suppressMessages(fit_corpus_parallel(
+    list(list(label = "t", datasets = ds, dist_name = "lognormal", stan_model = NULL, output_file = f)),
+    task_timeout_secs = 1, on_complete = function(task, result) seen <<- result
+  ))
+  expect_match(seen$error, "timed out")
+  expect_match(readRDS(f)$error, "timed out")
+  expect_identical(readRDS(f)$datasets, ds)
+})

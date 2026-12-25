@@ -11,7 +11,7 @@
 #   - Saves a forest plot to results/meta_analysis/<pathogen>_forest.pdf
 #
 # Exclusion rule for interval-censored datasets:
-#   Skip any entry where ALL lower bounds equal 0.1 (upper-bound-only data
+#   Skip any entry where ALL lower bounds equal 0 (upper-bound-only data
 #   carrying no lower-bound information; e.g. COVID-19 d40).
 # =============================================================================
 
@@ -31,9 +31,9 @@ dir.create(OUTDIR, showWarnings = FALSE, recursive = TRUE)
 # Helper functions
 # =============================================================================
 
-# TRUE when all freq_lower values are 0.1 (upper-bound-only interval censoring)
+# TRUE when every lower bound is 0 (upper-bound-only interval censoring)
 .is_upper_only <- function(d) {
-  !is.null(d$freq_lower) && all(abs(d$freq_lower - 0.1) < 1e-9)
+  !is.null(d$freq_lower) && all(d$freq_lower == 0)
 }
 
 # "Surname (year)" from source string; falls back to a truncated source

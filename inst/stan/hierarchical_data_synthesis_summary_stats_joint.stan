@@ -127,6 +127,8 @@ functions {
     return negative_infinity();
   }
 
+  // Ranks are real so that an even-n median can sit between the two middle
+  // values; see POINT1_LIKELIHOOD_MATHS.md Part I.
   // Joint log density of three order statistics x1 < x2 < x3 with ranks
   // i1 < i2 < i3 from a sample of size n.
   //
@@ -143,7 +145,7 @@ functions {
   //                             - lgamma(n-i3+1)
   real joint_3_order_stat_logpdf(
       real x1, real x2, real x3,
-      int i1, int i2, int i3,
+      real i1, real i2, real i3,
       int n,
       int dist_type, real loc, real phi, real kappa
   ) {
@@ -167,8 +169,8 @@ functions {
     real lp = log_nc + log_f1 + log_f2 + log_f3;
 
     if (i1 > 1)       lp += (i1 - 1)       * log_F1;
-    if (i2 - i1 > 1)  lp += (i2 - i1 - 1)  * log_diff_exp(log_F2, log_F1);
-    if (i3 - i2 > 1)  lp += (i3 - i2 - 1)  * log_diff_exp(log_F3, log_F2);
+    if (i2 - i1 != 1) lp += (i2 - i1 - 1)  * log_diff_exp(log_F2, log_F1);
+    if (i3 - i2 != 1) lp += (i3 - i2 - 1)  * log_diff_exp(log_F3, log_F2);
     if (i3 < n)       lp += (n - i3)        * log_1mF3;
 
     return lp;
@@ -206,7 +208,7 @@ functions {
   // R/utils.R.
   real joint_3_order_stat_rounded_loglik(
       real v1, real v2, real v3,
-      int i1, int i2, int i3,
+      real i1, real i2, real i3,
       int n, int dist_type, real loc, real phi, real kappa, real resolution,
       int np1, int np2, int np3
   ) {
@@ -647,7 +649,7 @@ model {
     int n = n_obs[d];
 
     if (summary_type[d] == 1) {  // median + range: joint density of (min, median, max), rounded
-      int k_median = (n + 1) %/% 2;
+      real k_median = (n + 1) / 2.0;
       target += joint_3_order_stat_rounded_loglik(
           obs_stat2[d], obs_stat1[d], obs_stat3[d],  // x1=min, x2=median, x3=max
           1, k_median, n,                             // i1=1, i2=k_median, i3=n
@@ -656,12 +658,9 @@ model {
     }
 
     else if (summary_type[d] == 2) {  // median + IQR: joint density of (q25, median, q75), rounded
-      int k_median = (n + 1) %/% 2;
-      int k_q25 = (n + 1) %/% 4;
-      if (k_q25 < 1) k_q25 = 1;
-      int k_q75 = (3 * (n + 1)) %/% 4;
-      if (k_q75 <= k_q25) k_q75 = k_q25 + 1;
-      if (k_q75 > n) k_q75 = n;
+      real k_median = (n + 1) / 2.0;
+      real k_q25 = fmax((n + 1) / 4.0, 1);
+      real k_q75 = fmin(3 * (n + 1) / 4.0, n);
       target += joint_3_order_stat_rounded_loglik(
           obs_stat2[d], obs_stat1[d], obs_stat3[d],  // x1=q25, x2=median, x3=q75
           k_q25, k_median, k_q75,
@@ -724,7 +723,7 @@ model {
           real m3 = lam^3 * kappa * exp(lbeta(kappa - 3.0/phi, 1 + 3.0/phi));
           real m4 = lam^4 * kappa * exp(lbeta(kappa - 4.0/phi, 1 + 4.0/phi));
           mean_d = m1;
-          var_d  = fabs(m2 - m1^2);
+          var_d  = abs(m2 - m1^2);
           mu3    = m3 - 3*m1*m2 + 2*m1^3;
           mu4    = m4 - 4*m1*m3 + 6*m1^2*m2 - 3*m1^4;
         }
@@ -736,7 +735,7 @@ model {
         real m3 = exp(3.0*loc + 6.0*phi/kappa * log(kappa) + lgamma(gamma_shape + 3.0*phi/kappa) - lgamma(gamma_shape));
         real m4 = exp(4.0*loc + 8.0*phi/kappa * log(kappa) + lgamma(gamma_shape + 4.0*phi/kappa) - lgamma(gamma_shape));
         mean_d = m1;
-        var_d  = fabs(m2 - m1^2);
+        var_d  = abs(m2 - m1^2);
         mu3    = m3 - 3*m1*m2 + 2*m1^3;
         mu4    = m4 - 4*m1*m3 + 6*m1^2*m2 - 3*m1^4;
       }
@@ -882,7 +881,7 @@ generated quantities {
         }
         if (kappa * phi > 2.0) {
           real e2 = lam^2 * kappa * exp(lbeta(kappa - 2.0/phi, 1.0 + 2.0/phi));
-          pred_sd = sqrt(fabs(e2 - pred_mean^2));
+          pred_sd = sqrt(abs(e2 - pred_mean^2));
         } else {
           pred_sd = positive_infinity();
         }
@@ -983,7 +982,7 @@ generated quantities {
             }
             if (kappa * phi > 2.0) {
               real e2_l = lam_l^2 * kappa * exp(lbeta(kappa - 2.0/phi, 1.0 + 2.0/phi));
-              sds[l] = (kappa * phi > 1.0) ? sqrt(fabs(e2_l - means[l]^2)) : positive_infinity();
+              sds[l] = (kappa * phi > 1.0) ? sqrt(abs(e2_l - means[l]^2)) : positive_infinity();
             } else {
               sds[l] = positive_infinity();
             }
@@ -1011,7 +1010,7 @@ generated quantities {
       int n = n_obs[d];
 
       if (summary_type[d] == 1) {  // joint density of (min, median, max), rounded
-        int k_median = (n + 1) %/% 2;
+        real k_median = (n + 1) / 2.0;
         log_lik[idx] = joint_3_order_stat_rounded_loglik(
             obs_stat2[d], obs_stat1[d], obs_stat3[d],
             1, k_median, n,
@@ -1021,12 +1020,9 @@ generated quantities {
         log_lik[idx + 2] = 0;
 
       } else if (summary_type[d] == 2) {  // joint density of (q25, median, q75), rounded
-        int k_median = (n + 1) %/% 2;
-        int k_q25    = (n + 1) %/% 4;
-        if (k_q25 < 1) k_q25 = 1;
-        int k_q75    = (3 * (n + 1)) %/% 4;
-        if (k_q75 <= k_q25) k_q75 = k_q25 + 1;
-        if (k_q75 > n) k_q75 = n;
+        real k_median = (n + 1) / 2.0;
+        real k_q25    = fmax((n + 1) / 4.0, 1);
+        real k_q75    = fmin(3 * (n + 1) / 4.0, n);
         log_lik[idx] = joint_3_order_stat_rounded_loglik(
             obs_stat2[d], obs_stat1[d], obs_stat3[d],
             k_q25, k_median, k_q75,
@@ -1078,7 +1074,7 @@ generated quantities {
             real m3 = lam^3 * kappa * exp(lbeta(kappa - 3.0/phi, 1 + 3.0/phi));
             real m4 = lam^4 * kappa * exp(lbeta(kappa - 4.0/phi, 1 + 4.0/phi));
             mean_d = m1;
-            var_d  = fabs(m2 - m1^2);
+            var_d  = abs(m2 - m1^2);
             mu3    = m3 - 3*m1*m2 + 2*m1^3;
             mu4    = m4 - 4*m1*m3 + 6*m1^2*m2 - 3*m1^4;
           }
@@ -1090,7 +1086,7 @@ generated quantities {
           real m3 = exp(3.0*loc + 6.0*phi/kappa * log(kappa) + lgamma(gamma_shape + 3.0*phi/kappa) - lgamma(gamma_shape));
           real m4 = exp(4.0*loc + 8.0*phi/kappa * log(kappa) + lgamma(gamma_shape + 4.0*phi/kappa) - lgamma(gamma_shape));
           mean_d = m1;
-          var_d  = fabs(m2 - m1^2);
+          var_d  = abs(m2 - m1^2);
           mu3    = m3 - 3*m1*m2 + 2*m1^3;
           mu4    = m4 - 4*m1*m3 + 6*m1^2*m2 - 3*m1^4;
         }

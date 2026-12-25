@@ -284,12 +284,12 @@ test_that("datasets_flu round-trips through prepare_stan_data_from_datasets", {
 })
 
 # ---------------------------------------------------------------------------
-# datasets_typhoid (22 entries)
+# datasets_typhoid (19 entries)
 # ---------------------------------------------------------------------------
 
-test_that("datasets_typhoid is a named list with 22 entries", {
+test_that("datasets_typhoid is a named list with 19 entries", {
   expect_type(datasets_typhoid, "list")
-  expect_equal(length(datasets_typhoid), 22L)
+  expect_equal(length(datasets_typhoid), 19L)
 })
 
 test_that("every datasets_typhoid entry has a recognised summary-stat format", {
@@ -297,7 +297,7 @@ test_that("every datasets_typhoid entry has a recognised summary-stat format", {
 })
 
 test_that("datasets_typhoid round-trips through prepare_stan_data_from_datasets", {
-  .round_trip(datasets_typhoid, 22L, "datasets_typhoid")
+  .round_trip(datasets_typhoid, 19L, "datasets_typhoid")
 })
 
 # ---------------------------------------------------------------------------
@@ -369,4 +369,10 @@ test_that("every source field that is present is a non-empty character string", 
       }
     }
   }
+})
+
+test_that("datasets_typhoid has no exact duplicate datasets", {
+  strip <- function(d) d[intersect(names(d), c("freq_value", "freq_lower", "freq_upper", "freq_count",
+                                               "median", "Q1", "Q3", "min", "max", "mean", "sd", "n"))]
+  expect_false(any(duplicated(lapply(unname(datasets_typhoid), strip))))
 })

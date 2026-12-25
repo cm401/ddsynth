@@ -110,3 +110,18 @@ test_that("warns when more than 5% of draws do not reach the requested probabili
     regexp = "did not reach"
   )
 })
+
+test_that("draws beyond the grid raise the upper limit instead of being dropped", {
+  x_seq <- seq(0, 10, length.out = 201)
+  cdf_mat <- rbind(t(replicate(90, plnorm(x_seq, 1, 0.4))), t(replicate(10, plnorm(x_seq, 3, 0.4))))
+  s <- data.frame(x = x_seq, median = 0, mean = 0, low = 0, high = 0)
+  q <- suppressWarnings(extract_quantiles(s, probs = 0.95, cdf_mat = cdf_mat))
+  expect_equal(q$x_high, 10)
+  expect_warning(extract_quantiles(s, probs = 0.95, cdf_mat = cdf_mat), "10.0% of draws")
+})
+
+test_that("the quantile grid is increasing and extends to 10 * x_max", {
+  g <- .quantile_grid(30)
+  expect_true(all(diff(g) > 0))
+  expect_equal(range(g), c(0, 300))
+})

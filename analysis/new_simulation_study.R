@@ -82,6 +82,10 @@ stan_model_file <- switch(STAN_MODEL,
 stan_model <- rstan::stan_model(
   file.path(MAIN_FOLDER, "inst", "stan", stan_model_file)
 )
+# Gamma uses the shared-phi model, as in main_analysis.R.
+stan_model_shared_phi <- rstan::stan_model(
+  file.path(MAIN_FOLDER, "inst", "stan", sub("\\.stan$", "_shared_phi.stan", stan_model_file))
+)
 cat("Done.\n\n")
 
 
@@ -735,7 +739,7 @@ t0 <- proc.time()
 for (i in seq_len(nrow(all_scenarios))) {
   sc <- all_scenarios[i, ]
   cat(sprintf("\n[%d/%d] ", i, nrow(all_scenarios)))
-  run_scenario(sc, stan_model,
+  run_scenario(sc, if (sc$dist_type == "gamma") stan_model_shared_phi else stan_model,
                n_sim       = N_SIM,
                seed        = SEED,
                results_dir = RESULTS_DIR,
