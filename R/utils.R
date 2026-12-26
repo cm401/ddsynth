@@ -1793,7 +1793,7 @@ should_attempt_gg <- function(datasets,
     spread <- max(cvs_valid) / min(cvs_valid)
     if (spread > cv_spread_threshold) {
       if (verbose)
-        message("should_attempt_gg: SKIP — CV spread too large ",
+        message("should_attempt_gg: SKIP, CV spread too large ",
                 "(max/min = ", round(spread, 2),
                 ", threshold = ", cv_spread_threshold, ").")
       return(FALSE)
@@ -1810,13 +1810,13 @@ should_attempt_gg <- function(datasets,
   rich_frac <- mean(is_rich)
   if (rich_frac < min_rich_fraction) {
     if (verbose)
-      message("should_attempt_gg: SKIP — too few frequency-table datasets ",
+      message("should_attempt_gg: SKIP, too few frequency-table datasets ",
               "(", round(100 * rich_frac), "% rich, need >= ",
               round(100 * min_rich_fraction), "%).")
     return(FALSE)
   }
 
-  if (verbose) message("should_attempt_gg: OK — GG fitting is worth attempting.")
+  if (verbose) message("should_attempt_gg: OK, GG fitting is worth attempting.")
   TRUE
 }
 
@@ -1853,7 +1853,7 @@ burr_phid_reliable <- function(datasets, stan_model, n_starts = 10,
 
   n_type3 <- sum(vapply(datasets, function(d) !is.null(d$mean) && !is.null(d$sd), logical(1)))
   if (n_type3 == 0) {
-    if (verbose) message("burr_phid_reliable: OK — no mean+SD datasets, the 4th-moment constraint never fires.")
+    if (verbose) message("burr_phid_reliable: OK, no mean+SD datasets, the 4th-moment constraint never fires.")
     return(TRUE)
   }
 
@@ -1862,7 +1862,7 @@ burr_phid_reliable <- function(datasets, stan_model, n_starts = 10,
     update_phi_prior(sd_, datasets)
   }, error = function(e) NULL)
   if (is.null(stan_data)) {
-    if (verbose) message("burr_phid_reliable: SKIP — data prep failed; defaulting to shared phi to be safe.")
+    if (verbose) message("burr_phid_reliable: SKIP, data prep failed; defaulting to shared phi to be safe.")
     return(FALSE)
   }
 
@@ -1880,7 +1880,7 @@ burr_phid_reliable <- function(datasets, stan_model, n_starts = 10,
   success_frac  <- n_success / n_starts
   if (success_frac < min_success_frac) {
     if (verbose) message(sprintf(
-      "burr_phid_reliable: SKIP — too many optimiser failures (%d/%d succeeded, need >= %.0f%%); ",
+      "burr_phid_reliable: SKIP, too many optimiser failures (%d/%d succeeded, need >= %.0f%%); ",
       n_success, n_starts, 100 * min_success_frac),
       sprintf("the kappa*phi_d>4 reject likely fragments the feasible region across %d mean+SD dataset(s).",
               n_type3))
@@ -1891,13 +1891,13 @@ burr_phid_reliable <- function(datasets, stan_model, n_starts = 10,
   lp_range   <- if (length(lp_success) > 1) diff(range(lp_success)) else 0
   if (lp_range > lp_agreement_tol) {
     if (verbose) message(sprintf(
-      "burr_phid_reliable: SKIP — successful starts disagree (log-posterior range = %.2f > %.2f), multiple modes found.",
+      "burr_phid_reliable: SKIP, successful starts disagree (log-posterior range = %.2f > %.2f), multiple modes found.",
       lp_range, lp_agreement_tol))
     return(FALSE)
   }
 
   if (verbose) message(sprintf(
-    "burr_phid_reliable: OK — %d/%d optimiser starts succeeded and agree (log-posterior range = %.2e).",
+    "burr_phid_reliable: OK, %d/%d optimiser starts succeeded and agree (log-posterior range = %.2e).",
     n_success, n_starts, lp_range))
   TRUE
 }
@@ -2513,11 +2513,11 @@ pre_inference_checks <- function(datasets,
 
     cli::cli_h2("3. MAP optimisation probe")
     if (!map_result$map_converged) {
-      cli::cli_alert_danger("MAP optimisation failed (return code {map_result$return_code}) — MCMC likely to struggle")
+      cli::cli_alert_danger("MAP optimisation failed (return code {map_result$return_code}), MCMC likely to struggle")
     } else {
       cli::cli_alert_success("MAP converged; phi_MAP = {round(map_result$phi_map, 2)}")
       if (!is.na(map_result$phi_map) && (map_result$phi_map > 50 || map_result$phi_map < 0.1)) {
-        cli::cli_alert_warning("phi_MAP = {round(map_result$phi_map, 2)} is extreme — check prior and data consistency")
+        cli::cli_alert_warning("phi_MAP = {round(map_result$phi_map, 2)} is extreme, check prior and data consistency")
       }
     }
 
@@ -2527,7 +2527,7 @@ pre_inference_checks <- function(datasets,
       peak_phi <- finite_ll$phi[which.max(finite_ll$log_prob)]
       cli::cli_alert_info("Surface peak at phi ~ {peak_phi}. Plot with: plot(results$ll_surface$phi, results$ll_surface$log_prob, type = 'l')")
     } else {
-      cli::cli_alert_danger("Log-likelihood surface is entirely non-finite — severe model/data mismatch")
+      cli::cli_alert_danger("Log-likelihood surface is entirely non-finite, severe model/data mismatch")
     }
 
     cli::cli_h2("5. Leave-one-out single-dataset phi posteriors")
@@ -2550,7 +2550,7 @@ pre_inference_checks <- function(datasets,
         )
       } else {
         cli::cli_h2("Filtering")
-        cli::cli_alert_success("No datasets flagged — all {length(datasets)} retained.")
+        cli::cli_alert_success("No datasets flagged, all {length(datasets)} retained.")
       }
     }
   }
@@ -2824,6 +2824,8 @@ simulation_scenario_row <- function(name, group, dist, D, N, mu0, tau, phi, kapp
 #'   (\code{dist_type = "gengamma"})
 #' @param include_gg_limitation Include generalised gamma limitation scenarios
 #'   (only used when \code{include_gengamma = TRUE})
+#' @param seed Seed for the random parts of the scenario definitions, so that a
+#'   scenario name always means the same scenario. \code{NULL} sets none.
 #' @return Data frame with one row per scenario and columns:
 #'   \code{scenario_name}, \code{scenario_group}, \code{scenario_idx},
 #'   \code{dist_type} (one of \code{"lognormal"}, \code{"gamma"},
@@ -4706,6 +4708,10 @@ run_simulation_study_generalized_non_parallel <- function(n_sim,
 #' @param mu0 Population mean (location parameter)
 #' @param tau Between-study standard deviation
 #' @param phi Distribution-specific shape/scale parameter
+#' @param omega Between-study SD of log dispersion. `0` (default) gives every
+#'   dataset the same `phi`.
+#' @param kappa Second shape parameter, used by Burr XII and generalised gamma
+#'   only.
 #' @param summary_type Summary type specification. Can be: `NULL` (random mix of
 #'   types 1-3), a single integer 1-4 (all datasets use that type), a vector of
 #'   length `n_datasets` (one type per dataset), a length-3 probability vector

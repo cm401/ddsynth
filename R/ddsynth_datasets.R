@@ -630,7 +630,7 @@ datasets_CCHF <- list(
     country    = 'Iran',
     source = "Naderi (2013), doi:10.4269/ajtmh.2012.12-0337"
   ),
-  d4 = list( median = 3, Q1 = 2, Q3 = 4, n = 64, country = 'Turkey', source = "Beştepe Dursun (2021), doi: 10.1002/jca.21875"),
+  d4 = list( median = 3, Q1 = 2, Q3 = 4, n = 64, country = 'Turkey', source = "Be\u015ftepe Dursun (2021), doi: 10.1002/jca.21875"),
   d5 = list( mean   = 5.5, sd     = 3.60, n      = 64, country = 'Turkey', source = "Koksal (2010), doi: 10.1016/j.jcv.2009.11.007" ), 
   d6 = list( mean   = 4.9, sd     = 3.90, n      = 72, country = 'Turkey', source = "Koksal (2010), doi: 10.1016/j.jcv.2009.11.007" )
 )
@@ -662,7 +662,7 @@ datasets_CCHF_extended <- list(  # this includes approximation and one dataset p
     subgroup = "nosocomial"
   ),
   d5 = list( median = 3, Q1 = 2, Q3 = 4, n = 64, 
-              source = "Beştepe Dursun (2021), doi: 10.1002/jca.21875",
+              source = "Be\u015ftepe Dursun (2021), doi: 10.1002/jca.21875",
               country = 'Turkey',
               subgroup = "other"),  # mix of patients in hospital
   d6 = list( mean   = 5.5, sd     = 3.60, n      = 64, 
@@ -775,7 +775,7 @@ datasets_COVID_19 <- list(
       10, 7, 4, 5, 6, 7, 4, 5, 7, 19, 10, 13, 3, 8, 7, 4
     ),
     freq_count = c(rep(1, 256)),
-    source  = "Böhm (2021), doi: 10.1017/S0950268821000510",
+    source  = "B\u00f6hm (2021), doi: 10.1017/S0950268821000510",
     country = "Germany",
     subgroup = "Wildtype"
   ),
@@ -877,7 +877,7 @@ datasets_COVID_19 <- list(
     freq_lower = c(2, 3, 1, 2, 2, 4, 4, 2, 5, 4, 3, 7),
     freq_upper = c(3, 5, 1, 4, 2, 4, 4, 2, 5, 7, 6, 7),
     freq_count = c(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1),
-    source = "Böhmer (2020), doi: 10.1016/S1473-3099(20)30314-5",
+    source = "B\u00f6hmer (2020), doi: 10.1016/S1473-3099(20)30314-5",
     country = "Germany",
     subgroup = "Wildtype"
   ),
@@ -1327,7 +1327,7 @@ datasets_typhoid <- list(
     freq_count = c( 1,  7,  9,  5,  2),
     country = "USA",
     subgroup = 'Other',
-    source = "Coté (1995), PMID: 8568020"
+    source = "Cot\u00e9 (1995), PMID: 8568020"
   ),
   
   d4 = list(  # Study 4 - Japan 2014

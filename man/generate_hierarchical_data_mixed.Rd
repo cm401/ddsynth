@@ -31,6 +31,12 @@ generate_hierarchical_data_mixed(
 
 \item{phi}{Distribution-specific shape/scale parameter}
 
+\item{omega}{Between-study SD of log dispersion. \code{0} (default) gives every
+dataset the same \code{phi}.}
+
+\item{kappa}{Second shape parameter, used by Burr XII and generalised gamma
+only.}
+
 \item{summary_type}{Summary type specification. Can be: \code{NULL} (random mix of
 types 1-3), a single integer 1-4 (all datasets use that type), a vector of
 length \code{n_datasets} (one type per dataset), a length-3 probability vector

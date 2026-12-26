@@ -322,6 +322,8 @@
 #' \pkg{multirow} in the preamble.
 #'
 #' @param all_results Nested list produced by \code{analysis/main_analysis.R}.
+#' @param pathogens Optional character vector of pathogen names to include.
+#'   \code{NULL} (default) includes all.
 #' @param model_weights Pre-computed output from
 #'   [compute_pathogen_model_bayes_factors()].  Computed internally if
 #'   \code{NULL} (slow — pre-compute and cache).
@@ -370,7 +372,7 @@ generate_results_table <- function(
 
   if (is.null(model_weights)) {
     message(
-      "No model_weights supplied — running ",
+      "No model_weights supplied, running ",
       "compute_pathogen_model_bayes_factors() now.\n",
       "Consider pre-computing: mw <- compute_pathogen_model_bayes_factors(all_results)"
     )
@@ -401,7 +403,7 @@ generate_results_table <- function(
   }
 
   if (length(body_lines) == 0L)
-    stop("No rows could be built — check that all_results contains valid fits.")
+    stop("No rows could be built, check that all_results contains valid fits.")
 
   # ── Shared header row (reused in first-head and continuation head) ───────────
   col_header <- paste0(
@@ -510,7 +512,7 @@ generate_results_table_split <- function(
   # Pre-compute model weights once — shared across all three groups
   if (is.null(model_weights)) {
     message(
-      "No model_weights supplied — running ",
+      "No model_weights supplied, running ",
       "compute_pathogen_model_bayes_factors() now.\n",
       "Consider pre-computing: mw <- compute_pathogen_model_bayes_factors(all_results)"
     )
@@ -526,7 +528,7 @@ generate_results_table_split <- function(
   })
 
   if (all(vapply(rows_per_group, length, integer(1L)) == 0L))
-    stop("No rows could be built — check that all_results contains valid fits.")
+    stop("No rows could be built, check that all_results contains valid fits.")
 
   # ── Assemble LaTeX ──────────────────────────────────────────────────────────
   body_lines <- unlist(

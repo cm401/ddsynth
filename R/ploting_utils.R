@@ -1,4 +1,15 @@
 
+#' Summarise simulation results by scenario
+#'
+#' Averages coverage, bias, error and scores over the converged replicates of
+#' each scenario. Skipped replicates are left out.
+#'
+#' @param results Data frame with one row per replicate, from the simulation
+#'   runner.
+#' @param scenarios Optional data frame from [generate_scenario_library()].
+#'   Needed only if `results` has no `summary_type` column.
+#' @return A data frame with one row per scenario, the input of the
+#'   `create_*_plot()` functions.
 #' @export
 create_results_summary <- function(results, scenarios = NULL)
 {
@@ -99,6 +110,19 @@ create_results_summary <- function(results, scenarios = NULL)
   return(summary_results)
 }
 
+#' Plot simulation performance by scenario
+#'
+#' One plot per performance measure, split by distribution family and summary
+#' type. The first four show `mu0`, `tau` and `phi` or the whole distribution,
+#' the others the predictive median, the predictive 95th percentile and the
+#' weighted interval score.
+#'
+#' @param summary_res Data frame from [create_results_summary()].
+#' @return A ggplot object.
+#' @name simulation_performance_plots
+NULL
+
+#' @rdname simulation_performance_plots
 #' @export
 create_coverage_plot <- function(summary_res)
 {
@@ -139,6 +163,7 @@ create_coverage_plot <- function(summary_res)
 }
 
 
+#' @rdname simulation_performance_plots
 #' @export
 create_bias_plot <- function(summary_res)
 {
@@ -177,6 +202,7 @@ create_bias_plot <- function(summary_res)
   return(plt)
 }
 
+#' @rdname simulation_performance_plots
 #' @export
 create_mae_plot <- function(summary_res)
 {
@@ -215,6 +241,7 @@ create_mae_plot <- function(summary_res)
   return(plt)
 }
 
+#' @rdname simulation_performance_plots
 #' @export
 create_iqd_plot <- function(summary_res)
 {
@@ -278,6 +305,7 @@ create_iqd_plot <- function(summary_res)
     )
 }
 
+#' @rdname simulation_performance_plots
 #' @export
 create_pred_median_coverage_plot <- function(summary_res)
 {
@@ -291,7 +319,7 @@ create_pred_median_coverage_plot <- function(summary_res)
     scale_shape_manual(values = c("5" = 4, "10" = 3, "20" = 8, "25+" = 5)) +
     scale_color_aaas() +
     facet_wrap(~ dist_type, nrow = 1, labeller = label_value) +
-    labs(title    = "Coverage of 95% CI — Predictive Median (P50)",
+    labs(title    = "Coverage of 95% CI, Predictive Median (P50)",
          subtitle = "Red line indicates nominal 95% coverage",
          x        = "Summary type", y = "Empirical Coverage",
          color    = "N datasets", shape = "N obs") +
@@ -301,6 +329,7 @@ create_pred_median_coverage_plot <- function(summary_res)
   return(plt)
 }
 
+#' @rdname simulation_performance_plots
 #' @export
 create_pred_q95_coverage_plot <- function(summary_res)
 {
@@ -314,7 +343,7 @@ create_pred_q95_coverage_plot <- function(summary_res)
     scale_shape_manual(values = c("5" = 4, "10" = 3, "20" = 8, "25+" = 5)) +
     scale_color_aaas() +
     facet_wrap(~ dist_type, nrow = 1, labeller = label_value) +
-    labs(title    = "Coverage of 95% CI — Predictive 95th Percentile (P95)",
+    labs(title    = "Coverage of 95% CI, Predictive 95th Percentile (P95)",
          subtitle = "Red line indicates nominal 95% coverage",
          x        = "Summary type", y = "Empirical Coverage",
          color    = "N datasets", shape = "N obs") +
@@ -324,6 +353,7 @@ create_pred_q95_coverage_plot <- function(summary_res)
   return(plt)
 }
 
+#' @rdname simulation_performance_plots
 #' @export
 create_pred_median_bias_plot <- function(summary_res)
 {
@@ -337,7 +367,7 @@ create_pred_median_bias_plot <- function(summary_res)
     scale_shape_manual(values = c("5" = 4, "10" = 3, "20" = 8, "25+" = 5)) +
     scale_color_aaas() +
     facet_wrap(~ dist_type, nrow = 1, labeller = label_value, scales = "free_y") +
-    labs(title    = "Median Bias — Predictive Median (P50)",
+    labs(title    = "Median Bias, Predictive Median (P50)",
          subtitle = "Red line indicates zero bias; bias = posterior median estimate \u2212 true value",
          x        = "Summary type", y = "Median Bias (days)",
          color    = "N datasets", shape = "N obs") +
@@ -347,6 +377,7 @@ create_pred_median_bias_plot <- function(summary_res)
   return(plt)
 }
 
+#' @rdname simulation_performance_plots
 #' @export
 create_pred_q95_bias_plot <- function(summary_res)
 {
@@ -360,7 +391,7 @@ create_pred_q95_bias_plot <- function(summary_res)
     scale_shape_manual(values = c("5" = 4, "10" = 3, "20" = 8, "25+" = 5)) +
     scale_color_aaas() +
     facet_wrap(~ dist_type, nrow = 1, labeller = label_value, scales = "free_y") +
-    labs(title    = "Median Bias — Predictive 95th Percentile (P95)",
+    labs(title    = "Median Bias, Predictive 95th Percentile (P95)",
          subtitle = "Red line indicates zero bias; bias = posterior median estimate \u2212 true value",
          x        = "Summary type", y = "Median Bias (days)",
          color    = "N datasets", shape = "N obs") +
@@ -370,6 +401,7 @@ create_pred_q95_bias_plot <- function(summary_res)
   return(plt)
 }
 
+#' @rdname simulation_performance_plots
 #' @export
 create_wis_plot <- function(summary_res)
 {
@@ -411,6 +443,13 @@ create_wis_plot <- function(summary_res)
   return(plt)
 }
 
+#' Plot convergence of the simulation fits
+#'
+#' @param res_out Data frame with one row per replicate, from the simulation
+#'   runner.
+#' @param scenarios Optional data frame from [generate_scenario_library()].
+#'   Used only if `res_out` has no `summary_type` column.
+#' @return A ggplot object.
 #' @export
 create_convergence_plot <- function(res_out, scenarios = NULL)
 {
@@ -1450,6 +1489,8 @@ compute_pathogen_model_averaging_table <- function(all_results, analysis = "filt
 #' dominates (\eqn{w \ge 0.75}).
 #'
 #' @param all_results Nested list produced by `analysis/main_analysis.R`.
+#' @param pathogens Optional character vector of pathogen names to include.
+#'   `NULL` (default) includes all.
 #' @param pathogen_labels Optional named character vector overriding display
 #'   labels (e.g. `c(COVID_19 = "COVID-19")`).
 #' @param x_max Upper limit of the x-axis (days).  `NULL` (default) derives
@@ -1468,6 +1509,9 @@ compute_pathogen_model_averaging_table <- function(all_results, analysis = "filt
 #' @param ncol Integer.  Columns in the assembled figure (default 4).
 #' @param base_size Numeric.  Base font size for [ggplot2::theme_bw()]
 #'   (default 9).
+#' @param show_title Logical.  Show the overall figure title (default `TRUE`).
+#' @param pathogen_highlights Optional named list, pathogen name to a numeric
+#'   vector of days to mark on that pathogen's curve.
 #'
 #' @return A \pkg{patchwork} ggplot object.
 #'
@@ -1500,7 +1544,7 @@ plot_main_figure <- function(
   # ── Model weights ──────────────────────────────────────────────────────────
   if (is.null(model_weights)) {
     message(
-      "No model_weights supplied — running compute_pathogen_model_bayes_factors() now.\n",
+      "No model_weights supplied, running compute_pathogen_model_bayes_factors() now.\n",
       "Consider pre-computing and caching: mw <- compute_pathogen_model_bayes_factors(all_results)\n",
       "This may take 1-2 hours for a full result set."
     )
@@ -1543,7 +1587,7 @@ plot_main_figure <- function(
     }
 
     if (is.null(best_dist)) {
-      message("  [WARN] ", pathogen, ": no converged fit found — using pending panel.")
+      message("  [WARN] ", pathogen, ": no converged fit found, using pending panel.")
       panels[[pathogen]] <- .pending_panel(label, base_size)
       next
     }
@@ -2045,20 +2089,20 @@ plot_simulation_study_sens_figure <- function(summary_res, base_size = 9) {
     filter(grepl("TauSens|Mu0Sens", scenario_name)) %>%
     mutate(
       sens_type = if_else(grepl("TauSens", scenario_name),
-                          "τ sensitivity", "μ₀ sensitivity"),
+                          "\u03c4 sensitivity", "\u03bc\u2080 sensitivity"),
       sens_value = case_when(
         grepl("TauSens", scenario_name) ~
-          paste0("τ = ", stringr::str_extract(scenario_name, "(?<=tau)[0-9.]+")),
+          paste0("\u03c4 = ", stringr::str_extract(scenario_name, "(?<=tau)[0-9.]+")),
         TRUE ~
           stringr::str_replace(
             scenario_name,
             "^Mu0Sens_(?:lognormal|gamma|weibull|burr12|gengamma)_(.+)_D\\d+.*",
-            "μ₀ = \\1"
+            "\u03bc\u2080 = \\1"
           )
       )
     ) %>%
     mutate(
-      sens_value = forcats::fct_reorder(sens_value, grepl("μ", sens_value))
+      sens_value = forcats::fct_reorder(sens_value, grepl("\u03bc", sens_value))
     )
 
   fig <- .sim_figure_core(summary_res, base_size = base_size,

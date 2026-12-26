@@ -23,6 +23,9 @@ generate_results_table(
 \arguments{
 \item{all_results}{Nested list produced by \code{analysis/main_analysis.R}.}
 
+\item{pathogens}{Optional character vector of pathogen names to include.
+\code{NULL} (default) includes all.}
+
 \item{model_weights}{Pre-computed output from
 \code{\link[=compute_pathogen_model_bayes_factors]{compute_pathogen_model_bayes_factors()}}.  Computed internally if
 \code{NULL} (slow — pre-compute and cache).}
