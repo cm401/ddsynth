@@ -502,6 +502,8 @@ data {
   // Prior hyperparameters for log_tau ~ normal(log_tau_mean, log_tau_sd)
   real log_tau_mean;
   real<lower=0> log_tau_sd;
+  // If positive, tau ~ half-normal(0, tau_half_normal_scale) replaces the prior above.
+  real<lower=0> tau_half_normal_scale;
 
   // Prior hyperparameters for log_phi ~ normal(log_phi_mean, log_phi_sd)
   real log_phi_mean;
@@ -603,7 +605,12 @@ transformed parameters {
 
 model {
   mu0       ~ normal(mu0_mean, mu0_sd);
-  log_tau   ~ normal(log_tau_mean, log_tau_sd);
+  if (tau_half_normal_scale > 0) {
+    tau ~ normal(0, tau_half_normal_scale);
+    target += log_tau;  // Jacobian of tau = exp(log_tau)
+  } else {
+    log_tau ~ normal(log_tau_mean, log_tau_sd);
+  }
   log_phi   ~ normal(log_phi_mean, log_phi_sd);
   log_kappa ~ normal(log_kappa_mean, log_kappa_sd);
 

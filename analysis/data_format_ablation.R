@@ -437,13 +437,13 @@ message(strrep("=", 70))
 }
 
 # Extract posterior summaries and LOO from one arm's result slot.
-.extract_summaries <- function(res, dist_name) {
+.extract_summaries <- function(res, dist_name, target = "auto") {
   if (!.result_is_usable(res)) return(NULL)
   sims <- tryCatch(rstan::extract(res$fit), error = function(e) NULL)
   if (is.null(sims)) return(NULL)
 
   n_datasets  <- length(res$datasets)
-  pred        <- tryCatch(.predictive_draws(res$fit, dist_name), error = function(e) {
+  pred        <- tryCatch(.predictive_draws(res$fit, dist_name, target = target), error = function(e) {
     message("  [WARN] no predictive quantiles for ", dist_name, ": ", conditionMessage(e))
     list(median = NA_real_, q95 = NA_real_)
   })
@@ -477,14 +477,14 @@ message(strrep("=", 70))
 # Also returns tail probabilities P(T > d) at each threshold in thr_days.
 # Returns NULL when either fit is absent or CDF computation fails.
 .compute_dist_metrics <- function(fit_ref, fit_arm, dist_name,
-                                  thr_days = TAIL_THRESHOLDS) {
+                                  thr_days = TAIL_THRESHOLDS, target = "auto") {
   if (is.null(fit_ref) || is.null(fit_arm)) return(NULL)
 
   cdf_name <- .cdf_dist_name(dist_name)
 
   # Determine x upper bound from the upper tail of P95 across both fits.
   .q99_pred_q95 <- function(f) {
-    s <- tryCatch(.predictive_draws(f, dist_name, n_draws = N_CDF_DRAWS)$q95, error = function(e) NULL)
+    s <- tryCatch(.predictive_draws(f, dist_name, n_draws = N_CDF_DRAWS, target = target)$q95, error = function(e) NULL)
     if (is.null(s) || length(s) == 0L) return(30)
     quantile(s[is.finite(s)], 0.99, na.rm = TRUE)
   }
@@ -494,11 +494,11 @@ message(strrep("=", 70))
   x_seq <- seq(0.001, x_max, length.out = 1000L)
 
   cdf_ref_obj <- tryCatch(
-    compute_predictive_cdf(fit_ref, cdf_name, x_seq = x_seq, n_draws = N_CDF_DRAWS),
+    compute_predictive_cdf(fit_ref, cdf_name, x_seq = x_seq, n_draws = N_CDF_DRAWS, target = target),
     error = function(e) NULL
   )
   cdf_arm_obj <- tryCatch(
-    compute_predictive_cdf(fit_arm, cdf_name, x_seq = x_seq, n_draws = N_CDF_DRAWS),
+    compute_predictive_cdf(fit_arm, cdf_name, x_seq = x_seq, n_draws = N_CDF_DRAWS, target = target),
     error = function(e) NULL
   )
   if (is.null(cdf_ref_obj) || is.null(cdf_arm_obj)) return(NULL)
@@ -581,9 +581,13 @@ for (pathogen in names(eligible_pathogens)) {
     res_B <- ablation_results[[pathogen]][["summary_only"]][[dist_name]]
     res_C <- ablation_results[[pathogen]][["federated"]][[dist_name]]
 
-    s_A <- .extract_summaries(res_A, dist_name)
-    s_B <- .extract_summaries(res_B, dist_name)
-    s_C <- .extract_summaries(res_C, dist_name)
+    # One target for all three arms, a new study only if every arm has 5 datasets.
+    arm_D  <- vapply(list(res_A, res_B, res_C), function(r) length(r$datasets), integer(1L))
+    target <- if (min(arm_D[arm_D > 0L]) < 5L) "observed" else "new_study"
+
+    s_A <- .extract_summaries(res_A, dist_name, target)
+    s_B <- .extract_summaries(res_B, dist_name, target)
+    s_C <- .extract_summaries(res_C, dist_name, target)
 
     unusable <- vapply(list(A = res_A, B = res_B, C = res_C), function(r) {
       !is.null(r$fit) && !.result_is_usable(r)
@@ -602,13 +606,13 @@ for (pathogen in names(eligible_pathogens)) {
       message("  Computing CDF metrics: ", pathogen, " / ", dist_name)
 
       if (.result_is_usable(res_A))
-        dm_CA <- .compute_dist_metrics(res_C$fit, res_A$fit, dist_name)
+        dm_CA <- .compute_dist_metrics(res_C$fit, res_A$fit, dist_name, target = target)
 
       if (.result_is_usable(res_B))
-        dm_CB <- .compute_dist_metrics(res_C$fit, res_B$fit, dist_name)
+        dm_CB <- .compute_dist_metrics(res_C$fit, res_B$fit, dist_name, target = target)
 
       if (.result_is_usable(res_A) && .result_is_usable(res_B))
-        dm_AB <- .compute_dist_metrics(res_A$fit, res_B$fit, dist_name)
+        dm_AB <- .compute_dist_metrics(res_A$fit, res_B$fit, dist_name, target = target)
     }
 
     # ── Helpers ───────────────────────────────────────────────────────────────

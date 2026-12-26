@@ -166,3 +166,14 @@ test_that("starting values depend only on the seed", {
   expect_equal(length(a[[1]]$loc_d_raw), 2)
   expect_equal(dim(a[[1]]$beta_loc), 0L)
 })
+
+test_that("a stored fit is not reused when a prior override has changed", {
+  ds <- list(a = list(n = 5))
+  ok <- list(fit = 1, datasets = ds, stan_data = list(tau_half_normal_scale = 0.5))
+  expect_true(.result_is_current(ok, ds, custom_priors = list(tau_half_normal_scale = 0.5)))
+  expect_false(.result_is_current(ok, ds, custom_priors = list(tau_half_normal_scale = 0.3)))
+  expect_false(.result_is_current(list(fit = 1, datasets = ds), ds,
+                                  custom_priors = list(tau_half_normal_scale = 0.5)))
+  expect_true(.result_is_current(list(skipped = TRUE, datasets = ds), ds,
+                                 custom_priors = list(tau_half_normal_scale = 0.5)))
+})

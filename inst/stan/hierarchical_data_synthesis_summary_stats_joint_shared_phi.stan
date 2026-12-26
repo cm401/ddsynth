@@ -133,133 +133,110 @@ functions {
     return negative_infinity();
   }
 
-  // Ranks are real so that an even-n median can sit between the two middle
-  // values; see POINT1_LIKELIHOOD_MATHS.md Part I.
-  // Joint log density of three order statistics x1 < x2 < x3 with ranks
-  // i1 < i2 < i3 from a sample of size n.
-  //
-  // log f(x1,x2,x3) = log_nc
-  //   + (i1-1)*log_F(x1)                           [omitted when i1==1]
-  //   + log_f(x1)
-  //   + (i2-i1-1)*log[F(x2)-F(x1)]                 [omitted when i2-i1==1]
-  //   + log_f(x2)
-  //   + (i3-i2-1)*log[F(x3)-F(x2)]                 [omitted when i3-i2==1]
-  //   + log_f(x3)
-  //   + (n-i3)*log[1-F(x3)]                         [omitted when i3==n]
-  //
-  // where log_nc = lgamma(n+1) - lgamma(i1) - lgamma(i2-i1) - lgamma(i3-i2)
-  //                             - lgamma(n-i3+1)
-  real joint_3_order_stat_logpdf(
-      real x1, real x2, real x3,
-      real i1, real i2, real i3,
-      int n,
-      int dist_type, real loc, real phi, real kappa
-  ) {
-    if (x1 >= x2 || x2 >= x3) return negative_infinity();
-
-    real log_nc = lgamma(n + 1)
-                  - lgamma(i1)
-                  - lgamma(i2 - i1)
-                  - lgamma(i3 - i2)
-                  - lgamma(n - i3 + 1);
-
-    real log_f1 = dist_logpdf_fun(x1, dist_type, loc, phi, kappa);
-    real log_f2 = dist_logpdf_fun(x2, dist_type, loc, phi, kappa);
-    real log_f3 = dist_logpdf_fun(x3, dist_type, loc, phi, kappa);
-
-    real log_F1 = dist_log_cdf_fun(x1, dist_type, loc, phi, kappa);
-    real log_F2 = dist_log_cdf_fun(x2, dist_type, loc, phi, kappa);
-    real log_F3 = dist_log_cdf_fun(x3, dist_type, loc, phi, kappa);
-    real log_1mF3 = dist_log_ccdf_fun(x3, dist_type, loc, phi, kappa);
-
-    real lp = log_nc + log_f1 + log_f2 + log_f3;
-
-    if (i1 > 1)       lp += (i1 - 1)       * log_F1;
-    if (i2 - i1 != 1) lp += (i2 - i1 - 1)  * log_diff_exp(log_F2, log_F1);
-    if (i3 - i2 != 1) lp += (i3 - i2 - 1)  * log_diff_exp(log_F3, log_F2);
-    if (i3 < n)       lp += (n - i3)        * log_1mF3;
-
-    return lp;
+  // Composite 7-node Gauss-Legendre nodes on [a, b] with np panels.
+  vector gl7_nodes(real a, real b, int np) {
+    vector[7] t = [-0.9491079123427585, -0.7415311855993945, -0.4058451513773832, 0.0,
+                    0.4058451513773832,  0.7415311855993945,  0.9491079123427585]';
+    real pw = (b - a) / np;
+    vector[7 * np] x;
+    for (q in 1:np) x[(7 * q - 6):(7 * q)] = a + (q - 0.5) * pw + 0.5 * pw * t;
+    return x;
   }
 
-  // Rounded log-likelihood for the joint density of 3 order statistics:
-  // integrates joint_3_order_stat_logpdf over a box of width `resolution`
-  // around each reported (rounded) value, via 5-point-per-dimension tensor
-  // Gauss-Legendre quadrature (125 nodes). Validated in R against a nested
-  // adaptive-quadrature reference (Burr XII, n=15, resolution=1): relative
-  // error ~5e-8, versus ~1e-4 at 3 points/dimension: 5 points gives a
-  // comfortable safety margin at a still-modest node count. Lower bounds are
-  // clamped just above 0 since delays are non-negative (only relevant for
-  // the smallest of the three statistics, e.g. the reported min).
-  //
-  // When two of the three statistics are within `resolution` of each other,
-  // the ordering constraint (x1<x2<x3) puts a hard zero inside the box. The
-  // error is below 0.01 log units at plausible parameter values for the
-  // corpus datasets concerned; see POINT1_LIKELIHOOD_MATHS.md Part B.
-  // Composite Gauss-Legendre over the 3D rounding box, np_j panels x 7 nodes
-  // per dimension.
-  //
-  // Was a single 5-node panel per dimension (125 tensor nodes), which is far
-  // too coarse at large n: the order-statistic density has SD ~ 1/sqrt(n),
-  // so for n in the thousands the integrand is a narrow spike inside a box
-  // of full width `resolution`. Measured on COVID-19 d11 (n=2907, lognormal,
-  // median term): the old rule returned a log-probability of +1.20 where the
-  // truth is 0.00, i.e. a "probability" of 3.3; the max term was off by 2.07.
-  // It is accurate at n<=50 (~7e-5), which is why the original n=15
-  // validation passed. This is the same peaked-integrand failure that
-  // POINT1_LIKELIHOOD_MATHS.md Part B.3 fixed for the factorised model; the
-  // panel counts come from the same rho rule (Part F), capped so the tensor
-  // product stays within a node budget - see .joint_panel_counts() in
-  // R/utils.R.
+  // Log weights matching gl7_nodes().
+  vector gl7_log_weights(real a, real b, int np) {
+    vector[7] w = [0.1294849661688697, 0.2797053914892766, 0.3818300505051189,
+                   0.4179591836734694, 0.3818300505051189, 0.2797053914892766,
+                   0.1294849661688697]';
+    vector[7 * np] lw;
+    for (q in 1:np) lw[(7 * q - 6):(7 * q)] = log(w) + log(0.5 * (b - a) / np);
+    return lw;
+  }
+
+  // log P(lo < X_(i1) <= hi | X_(i2) = x2) for hi <= x2, where F(X_(i1)) / F(x2)
+  // is Beta(i1, gap) and lF2 = log F(x2). Ranks are real, see
+  // POINT1_LIKELIHOOD_MATHS.md Part I.
+  real lower_stat_cond_lprob(real lo, real hi, real i1, real gap, real lF2, int np,
+                             int dist_type, real loc, real phi, real kappa) {
+    vector[7 * np] x = gl7_nodes(lo, hi, np);
+    vector[7 * np] lt = gl7_log_weights(lo, hi, np);
+    for (j in 1:(7 * np)) {
+      real lF1 = dist_log_cdf_fun(x[j], dist_type, loc, phi, kappa);
+      lt[j] += dist_logpdf_fun(x[j], dist_type, loc, phi, kappa);
+      if (i1 != 1)  lt[j] += (i1 - 1) * lF1;
+      if (gap != 1) lt[j] += (gap - 1) * log_diff_exp(lF2, lF1);
+    }
+    return log_sum_exp(lt) - (i1 + gap - 1) * lF2 - lbeta(i1, gap);
+  }
+
+  // log P(lo < X_(i3) <= hi | X_(i2) = x2) for lo >= x2, where
+  // (F(X_(i3)) - F(x2)) / S(x2) is Beta(gap, b3), b3 = n + 1 - i3, lS2 = log S(x2).
+  real upper_stat_cond_lprob(real lo, real hi, real gap, real b3, real lS2, int np,
+                             int dist_type, real loc, real phi, real kappa) {
+    vector[7 * np] x = gl7_nodes(lo, hi, np);
+    vector[7 * np] lt = gl7_log_weights(lo, hi, np);
+    for (j in 1:(7 * np)) {
+      real lS3 = dist_log_ccdf_fun(x[j], dist_type, loc, phi, kappa);
+      lt[j] += dist_logpdf_fun(x[j], dist_type, loc, phi, kappa);
+      if (b3 != 1)  lt[j] += (b3 - 1) * lS3;
+      if (gap != 1) lt[j] += (gap - 1) * log_diff_exp(lS2, lS3);
+    }
+    return log_sum_exp(lt) - (gap + b3 - 1) * lS2 - lbeta(gap, b3);
+  }
+
+  // Log probability that three order statistics with ranks i1 < i2 < i3 round
+  // to (v1, v2, v3). Integrates the Beta(i2, n+1-i2) density of the middle
+  // statistic over its window, times the two conditional window probabilities,
+  // with the ordering x1 <= x2 <= x3 kept in the limits. Derivation and checks
+  // in POINT1_LIKELIHOOD_MATHS.md Part J.
   real joint_3_order_stat_rounded_loglik(
       real v1, real v2, real v3,
       real i1, real i2, real i3,
       int n, int dist_type, real loc, real phi, real kappa, real resolution,
       int np1, int np2, int np3
   ) {
-    array[7] real t = {-0.9491079123427585, -0.7415311855993945,
-                       -0.4058451513773832,  0.0,
-                        0.4058451513773832,  0.7415311855993945,
-                        0.9491079123427585};
-    array[7] real w = { 0.1294849661688697,  0.2797053914892766,
-                        0.3818300505051189,  0.4179591836734694,
-                        0.3818300505051189,  0.2797053914892766,
-                        0.1294849661688697};
-
     real half_res = resolution / 2;
     real v1_lo = fmax(v1 - half_res, 0); real v1_hi = v1 + half_res;
     real v2_lo = fmax(v2 - half_res, 0); real v2_hi = v2 + half_res;
     real v3_lo = fmax(v3 - half_res, 0); real v3_hi = v3 + half_res;
 
-    real pw1 = (v1_hi - v1_lo) / np1;  real h1 = 0.5 * pw1;
-    real pw2 = (v2_hi - v2_lo) / np2;  real h2 = 0.5 * pw2;
-    real pw3 = (v3_hi - v3_lo) / np3;  real h3 = 0.5 * pw3;
+    // x2 must lie above the lowest x1 and below the highest x3. The inner
+    // limits change form where x2 crosses v1_hi and v3_lo, so split there.
+    real a = fmax(v2_lo, v1_lo);
+    real b = fmin(v2_hi, v3_hi);
+    if (b <= a) return negative_infinity();
+    real c1 = fmin(fmax(fmin(v1_hi, v3_lo), a), b);
+    real c2 = fmin(fmax(fmax(v1_hi, v3_lo), a), b);
+    array[4] real cut = {a, c1, c2, b};
+    real tol = 1e-9 * (b - a);
+    int n_seg = 0;
+    for (s in 1:3) if (cut[s + 1] - cut[s] > tol) n_seg += 1;
+    // share the outer panels between segments, so ties stay within the node budget
+    int np_o = 1;
+    while (np_o * n_seg < np2) np_o += 1;
 
-    array[np1 * np2 * np3 * 343] real log_terms;
+    real lnc2 = -lbeta(i2, n + 1 - i2);
+    vector[n_seg * 7 * np_o] log_terms;
     int idx = 1;
-    for (q1 in 1:np1) {
-      real m1 = v1_lo + (q1 - 0.5) * pw1;
-      for (a in 1:7) {
-        real x1 = m1 + h1 * t[a];
-        for (q2 in 1:np2) {
-          real m2 = v2_lo + (q2 - 0.5) * pw2;
-          for (b in 1:7) {
-            real x2 = m2 + h2 * t[b];
-            for (q3 in 1:np3) {
-              real m3 = v3_lo + (q3 - 0.5) * pw3;
-              for (c in 1:7) {
-                real x3 = m3 + h3 * t[c];
-                log_terms[idx] = log(w[a]) + log(w[b]) + log(w[c])
-                                 + joint_3_order_stat_logpdf(x1, x2, x3, i1, i2, i3, n,
-                                                              dist_type, loc, phi, kappa);
-                idx += 1;
-              }
-            }
-          }
+    for (s in 1:3) {
+      if (cut[s + 1] - cut[s] > tol) {
+        vector[7 * np_o] x2 = gl7_nodes(cut[s], cut[s + 1], np_o);
+        vector[7 * np_o] lw = gl7_log_weights(cut[s], cut[s + 1], np_o);
+        for (j in 1:(7 * np_o)) {
+          real lF2 = dist_log_cdf_fun(x2[j], dist_type, loc, phi, kappa);
+          real lS2 = dist_log_ccdf_fun(x2[j], dist_type, loc, phi, kappa);
+          log_terms[idx] = lw[j] + lnc2
+            + dist_logpdf_fun(x2[j], dist_type, loc, phi, kappa)
+            + (i2 - 1) * lF2 + (n - i2) * lS2
+            + lower_stat_cond_lprob(v1_lo, fmin(v1_hi, x2[j]), i1, i2 - i1, lF2, np1,
+                                    dist_type, loc, phi, kappa)
+            + upper_stat_cond_lprob(fmax(v3_lo, x2[j]), v3_hi, i3 - i2, n + 1 - i3, lS2, np3,
+                                    dist_type, loc, phi, kappa);
+          idx += 1;
         }
       }
     }
-    return log_sum_exp(log_terms) + log(h1) + log(h2) + log(h3);
+    return log_sum_exp(log_terms);
   }
 
   // Log-likelihood contribution for a raw frequency-table count that has
@@ -496,7 +473,7 @@ data {
   // Composite-quadrature panel counts for the joint order-statistic rule,
   // indexed by STATISTIC (1 = median, 2 = min/q25, 3 = max/q75), matching the
   // factorised model's n_panels_stat* convention. Derived from the same rho
-  // rule but capped so the 3D tensor stays within a node budget; see
+  // rule but capped so the nested rule stays within a node budget; see
   // .joint_panel_counts() in R/utils.R.
   array[n_datasets] int<lower=1> n_panels_joint1;
   array[n_datasets] int<lower=1> n_panels_joint2;
@@ -532,6 +509,8 @@ data {
 
   real log_tau_mean;
   real<lower=0> log_tau_sd;
+  // If positive, tau ~ half-normal(0, tau_half_normal_scale) replaces the prior above.
+  real<lower=0> tau_half_normal_scale;
 
   real log_phi_mean;
   real<lower=0> log_phi_sd;
@@ -556,8 +535,7 @@ transformed data {
   // short-incubation dataset routinely produces exact ties between
   // reported statistics (e.g. Q1 == median), which a strict check would
   // reject and abort the entire fit on. joint_3_order_stat_rounded_loglik
-  // still loses accuracy near (but not at) a tie; see its docstring and
-  // REVISION_TODO.md.
+  // keeps the ordering in its integration limits, so ties are handled exactly.
   for (d in 1:n_datasets) {
     if (summary_type[d] == 1) {
       if (obs_stat2[d] > obs_stat1[d] || obs_stat1[d] > obs_stat3[d]) {
@@ -633,7 +611,12 @@ transformed parameters {
 
 model {
   mu0       ~ normal(mu0_mean, mu0_sd);
-  log_tau   ~ normal(log_tau_mean, log_tau_sd);
+  if (tau_half_normal_scale > 0) {
+    tau ~ normal(0, tau_half_normal_scale);
+    target += log_tau;  // Jacobian of tau = exp(log_tau)
+  } else {
+    log_tau ~ normal(log_tau_mean, log_tau_sd);
+  }
   log_phi   ~ normal(log_phi_mean, log_phi_sd);
   log_kappa ~ normal(log_kappa_mean, log_kappa_sd);
 

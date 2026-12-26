@@ -11,7 +11,9 @@
 #       own filtered list, only where that differs from (b)
 #   (d) "with_sensitivity", a sensitivity analysis: (b) plus the pathogen's
 #       entries in datasets_sensitivity, only where it has any
-#   (e) Any subgroup analyses defined in `subgroup_config` below
+#   (e) "tau_half_normal", a sensitivity analysis: (b) with a half-normal prior
+#       on tau (scale TAU_HALF_NORMAL_SCALE)
+#   (f) Any subgroup analyses defined in `subgroup_config` below
 #
 # Each of these is fitted with up to five parametric distributions (log-normal,
 # gamma, Weibull, Burr, Generalised Gamma), giving 8+ fits per pathogen.
@@ -80,6 +82,9 @@ options(mc.cores = parallel::detectCores())
 SEED        <- 123
 RHAT_TARGET <- 1.05
 
+# Scale of the half-normal prior on tau in the "tau_half_normal" analysis.
+TAU_HALF_NORMAL_SCALE <- 0.5
+
 # Hard requirement, not a tuning default: leave this many cores free so the
 # machine stays usable while a run is in progress. Do not reduce without
 # being told to.
@@ -95,7 +100,7 @@ TASK_TIMEOUT_SECS <- 90 * 60
 CHECKS_LOO_TIMEOUT_SECS <- 240
 
 # Check 5 fits run side by side, one core each.
-CHECKS_LOO_WORKERS <- max(parallel::detectCores() - RESERVE_CORES, 1L)
+CHECKS_LOO_WORKERS <- max(parallel::detectCores() - RESERVE_CORES, 1L, na.rm = TRUE)
 
 DIST_CODES <- c(lognormal = 1L, gamma = 2L, weibull = 3L, burr = 4L,
                 gengamma  = 5L)
@@ -525,6 +530,12 @@ for (pathogen in names(pathogen_registry)) {
     message("  'with_sensitivity': adds ", paste(setdiff(names(with_sens), names(common)), collapse = ", "), ".")
   }
 
+  # Prior sensitivity analysis, the headline data under a half-normal prior on tau
+  if (!is.null(common)) {
+    analyses[["tau_half_normal"]] <- list(datasets = common,
+      custom_priors = list(tau_half_normal_scale = TAU_HALF_NORMAL_SCALE))
+  }
+
   # Subgroup analyses, always built from the current corpus
   for (sg_name in names(subgroup_config[[pathogen]])) {
     sg_datasets <- do.call(filter_datasets, c(list(datasets = datasets_full),
@@ -545,9 +556,9 @@ for (pathogen in names(pathogen_registry)) {
       stored <- all_results[[pathogen]][[label]][[dist_name]]
       if (!is.null(stored) &&
           !.result_is_current(stored, .datasets_for(label, dist_name), RETRY_FAILED,
-                              .current_md5)) {
+                              .current_md5, analyses[[label]]$custom_priors)) {
         message("  Discarding stored result for ", label, " / ", dist_name,
-                if (is.null(stored$error)) " (datasets or model changed)." else " (failed earlier).")
+                if (is.null(stored$error)) " (datasets, priors or model changed)." else " (failed earlier).")
         all_results[[pathogen]][[label]][[dist_name]] <- NULL
       } else if (!is.null(stored$fit) && !isTRUE(stored$model_md5 %in% .model_md5)) {
         old_models <- c(old_models, paste(pathogen, label, dist_name, sep = "/"))
@@ -690,7 +701,8 @@ for (pathogen in names(pathogen_registry)) {
         stan_model  = task_stan_model,
         output_file = out_file,
         model_md5   = .model_md5[if (identical(task_stan_model, stan_model)) 1L else 2L],
-        checks      = analyses[[analysis_label]]$by_family[[dist_name]]$checks
+        checks      = analyses[[analysis_label]]$by_family[[dist_name]]$checks,
+        custom_priors = analyses[[analysis_label]]$custom_priors
       )
 
       tasks[[length(tasks) + 1]] <- task
@@ -708,7 +720,8 @@ for (i in seq_along(tasks)) {
   task   <- tasks[[i]]
   result <- if (file.exists(task$output_file)) .read_rds_safe(task$output_file) else NULL
   needs_fit[i] <- !.result_is_current(result, task$datasets, RETRY_FAILED,
-                                       if (OLD_MODEL_FITS == "refit") task$model_md5)
+                                       if (OLD_MODEL_FITS == "refit") task$model_md5,
+                                       task$custom_priors)
   if (needs_fit[i]) next
   if (!identical(result$model_md5, task$model_md5)) old_models <- c(old_models, task$label)
   if (is.null(result$error)) result$checks <- task$checks

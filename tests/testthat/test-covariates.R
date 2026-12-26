@@ -72,3 +72,10 @@ test_that("the simulation generator emits the covariate fields", {
   )
   expect_true(all(cov_fields %in% names(sim$obs_data)))
 })
+
+test_that("the half-normal tau prior is off by default and set through custom_priors", {
+  expect_equal(prep()$tau_half_normal_scale, 0)
+  expect_equal(prep(custom_priors = list(tau_half_normal_scale = 0.5))$tau_half_normal_scale, 0.5)
+  old <- prep(); old$tau_half_normal_scale <- NULL
+  expect_equal(ensure_covariate_fields(old)$tau_half_normal_scale, 0)
+})

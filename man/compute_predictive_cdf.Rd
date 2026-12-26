@@ -11,7 +11,8 @@ compute_predictive_cdf(
   n_draws = 500,
   L = 2000,
   x_new = 0,
-  x_new_disp = NULL
+  x_new_disp = NULL,
+  target = c("auto", "new_study", "observed", "reference")
 )
 }
 \arguments{
@@ -38,6 +39,13 @@ with \code{loc_covariates} or \code{disp_covariates}. One value per covariate, o
 single value used for all. The default \code{0} gives the reference group.
 \code{x_new_disp} defaults to \code{x_new}. Calls that differ only in these values
 use the same posterior draws when run from the same random seed.}
+
+\item{target}{Whose incubation period is predicted. \code{"new_study"} is an
+individual in a new study drawn from the between-study distributions,
+\code{"observed"} uses the mean location and dispersion of the fitted studies,
+and \code{"reference"} is a study with zero random effects. The default
+\code{"auto"} is \code{"new_study"} with at least 5 datasets and \code{"observed"} with
+fewer. Compare fits on one explicit target.}
 }
 \value{
 A list with \code{summary}, a data frame with columns \code{x}, \code{median},

@@ -19,5 +19,6 @@ saved before that change (e.g. inside fits from an earlier corpus run, which
 \code{analysis/compare_factorised_vs_joint.R} deliberately reuses rather than
 re-preparing) do not have them, and the model would fail to initialise with
 "variable does not exist". This derives them from the factorised
-\verb{n_panels_stat*} fields already present and leaves existing values alone.
+\verb{n_panels_stat*} fields whenever those are present, so counts stored under
+an older cap are brought up to date.
 }

@@ -126,15 +126,14 @@
 }
 
 # Predictive median and P95 per posterior draw, the one definition used for
-# every reported comparison. They describe a new study when the fit has at least
-# 5 datasets, and the average of the fitted studies otherwise.
-.predictive_draws <- function(fit, dist_name, n_draws = 4000L, L = 250L) {
+# every reported comparison. `target` as in compute_predictive_cdf().
+.predictive_draws <- function(fit, dist_name, n_draws = 4000L, L = 250L, target = "auto") {
   cdf_dname <- .DIST_CDF_NAME[[dist_name]]
 
   # A coarse first pass finds the 99th percentile, so that the real grid covers
   # P95 for long-tailed families.
   coarse <- compute_predictive_cdf(fit, cdf_dname, x_seq = seq(0, 150, length.out = 100L),
-                                   n_draws = 50L)$summary
+                                   n_draws = 50L, target = target)$summary
   idx   <- which(coarse$median >= 0.99)[1L]
   x99   <- if (is.na(idx)) 60 else coarse$x[idx]
   x_max <- max(10, ceiling(x99 / 5) * 5 + 5)
@@ -142,7 +141,7 @@
   # Many draws with fewer locations each: the 97.5% limit of P95 is far noisier
   # with 500 draws, at the same cost.
   cdf <- compute_predictive_cdf(fit, cdf_dname, x_seq = .quantile_grid(x_max, 300L, 40L),
-                                n_draws = n_draws, L = L)
+                                n_draws = n_draws, L = L, target = target)
   list(median = .pred_quantile_draws(cdf, 0.5), q95 = .pred_quantile_draws(cdf, 0.95))
 }
 
@@ -171,6 +170,7 @@
   phi_draws <- if (!is.null(sims$phi0)) sims$phi0 else sims$phi
 
   list(
+    sparse = !is.null(n_datasets) && n_datasets < 5L,
     median = median_cell,
     q95    = q95_cell,
     mu0    = .fmt_est(sims$mu0,         probs, digits = 2L),
@@ -279,6 +279,9 @@
       paste0("\\textbf{", .escape_latex(r$label), "}")
     }
 
+    # sparse evidence, so median and P95 summarise the fitted studies only
+    if (isTRUE(r$sparse)) name_cell <- paste0(name_cell, "$^{\\dagger}$")
+
     row_str <- paste(
       name_cell,
       .escape_latex(r$dist),
@@ -356,6 +359,8 @@ generate_results_table <- function(
     "Incubation period estimates by pathogen, grouped by epidemiological category. ",
     "Values are posterior medians with 95\\% credible intervals (CI). ",
     "$\\tau$ is the between-study heterogeneity SD. ",
+    "Median and $p_{95}$ are for an individual in a new study. ",
+    "$^{\\dagger}$Fewer than five studies, so median and $p_{95}$ summarise the fitted studies only. ",
     "Subgroup analyses are shown in italics beneath each pathogen."
   ),
   label = "tab:incubation_periods"
@@ -498,6 +503,8 @@ generate_results_table_split <- function(
     "Values are posterior medians with 95\\% credible intervals (CI). ",
     "Pathogens are grouped by data availability: panel A (substantial data), ",
     "panel B (moderate data), and panel C (limited data). ",
+    "Median and $p_{95}$ are for an individual in a new study. ",
+    "$^{\\dagger}$Fewer than five studies, so median and $p_{95}$ summarise the fitted studies only. ",
     "Subgroup analyses are shown in italics beneath each pathogen."
   ),
   label = "tab:incubation_periods"

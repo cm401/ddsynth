@@ -72,3 +72,37 @@ test_that("reported median and P95 match the closed form for a new study", {
   expect_equal(median(p$median), exp(1.8), tolerance = 0.02)
   expect_equal(median(p$q95), qlnorm(0.95, 1.8, sqrt(0.45^2 + 0.4^2)), tolerance = 0.02)
 })
+
+test_that("the prediction target is explicit and independent of the number of datasets", {
+  x0 <- list(loc = numeric(0), disp = numeric(0))
+  for (D in c(3, 8)) {
+    s <- make_sims(D, n_loc = 0, n_disp = 0)
+    s$beta_loc <- s$gamma_disp <- NULL
+    ref <- .new_study_params(s, 2, 20, x0, "reference")
+    expect_equal(ref$loc, rep(s$mu0[2], 20))
+    expect_equal(ref$phi, rep(s$phi0[2], 20))
+    obs <- .new_study_params(s, 2, 20, x0, "observed")
+    expect_equal(obs$loc, rep(mean(s$loc_d[2, ]), 20))
+    expect_equal(obs$phi, rep(mean(s$phi_d[2, ]), 20))
+    new <- .new_study_params(s, 2, 20, x0, "new_study")
+    expect_gt(stats::sd(new$loc), 0)
+    expect_gt(stats::sd(new$phi), 0)
+  }
+  expect_equal(.resolve_target("auto", 4), "observed")
+  expect_equal(.resolve_target("auto", 5), "new_study")
+  expect_equal(.resolve_target("reference", 2), "reference")
+})
+
+test_that("reference and new-study P95 match the closed forms at any number of datasets", {
+  n <- 400
+  s <- list(mu0 = rep(1.8, n), tau = rep(0.45, n), phi0 = rep(0.4, n), log_phi0 = rep(log(0.4), n),
+            omega = rep(0, n), kappa = rep(1, n), loc_d_raw = matrix(0, n, 3),
+            log_phi_d_raw = matrix(0, n, 3), loc_d = matrix(1.8, n, 3), phi_d = matrix(0.4, n, 3))
+  local_mocked_bindings(extract = function(...) s, .package = "rstan")
+  set.seed(1)
+  expect_equal(median(.predictive_draws(NULL, "lognormal", n_draws = n, target = "reference")$q95),
+               qlnorm(0.95, 1.8, 0.4), tolerance = 0.01)
+  expect_equal(median(.predictive_draws(NULL, "lognormal", n_draws = n, target = "new_study")$q95),
+               qlnorm(0.95, 1.8, sqrt(0.45^2 + 0.4^2)), tolerance = 0.02)
+  expect_error(compute_predictive_cdf(NULL, "lognormal", target = "population"), "should be one of")
+})

@@ -16,6 +16,8 @@ generate_results_table(
     paste0("Incubation period estimates by pathogen, grouped by epidemiological category. ",
     "Values are posterior medians with 95\\\\\% credible intervals (CI). ",
     "$\\\\tau$ is the between-study heterogeneity SD. ",
+    "Median and $p_{95}$ are for an individual in a new study. ",
+    "$^{\\\\dagger}$Fewer than five studies, so median and $p_{95}$ summarise the fitted studies only. ",
     "Subgroup analyses are shown in italics beneath each pathogen."),
   label = "tab:incubation_periods"
 )

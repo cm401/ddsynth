@@ -10,10 +10,11 @@ ensure_covariate_fields(stan_data)
 \item{stan_data}{A Stan data list.}
 }
 \value{
-The same list with all covariate fields present.
+The same list with all these fields present.
 }
 \description{
-The Stan models require the covariate fields, which \code{stan_data} saved by
-earlier versions does not have. This adds the zero-column defaults (no
-covariates) and leaves existing values alone.
+The Stan models require the covariate fields and \code{tau_half_normal_scale},
+which \code{stan_data} saved by earlier versions does not have. This adds the
+defaults (no covariates, normal prior on \code{log_tau}) and leaves existing
+values alone.
 }

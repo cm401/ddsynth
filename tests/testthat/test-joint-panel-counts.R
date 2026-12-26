@@ -9,7 +9,7 @@ test_that("allocation is balanced across dimensions, not proportional", {
 test_that("allocation respects the node budget", {
   for (budget in c(343L, 2744L, 10000L, 50000L)) {
     p <- ddsynth:::.joint_panel_counts(24, 24, 24, node_budget = budget)
-    expect_lte(prod(7 * p[1, ]), budget)
+    expect_lte(7 * p[1, 2] * 7 * (p[1, 1] + p[1, 3]), budget)
   }
 })
 
@@ -45,11 +45,15 @@ test_that("ensure_joint_panel_fields() upgrades an older stan_data", {
   expect_false(is.null(sd_new$n_panels_joint1))
   expect_length(as.vector(sd_new$n_panels_joint1), 2L)
 
-  # already-present fields are left alone
+  # counts stored under an older cap are recomputed
   sd_has <- sd_new
-  sd_has$n_panels_joint1 <- as.array(c(9L, 9L))
+  sd_has$n_panels_joint1 <- as.array(c(3L, 2L))
   expect_equal(as.vector(ddsynth:::ensure_joint_panel_fields(sd_has)$n_panels_joint1),
-               c(9L, 9L))
+               c(10L, 2L))
+
+  # without the factorised counts, existing joint counts are kept
+  sd_only <- list(n_panels_joint1 = 9L, n_panels_joint2 = 9L, n_panels_joint3 = 9L)
+  expect_identical(ddsynth:::ensure_joint_panel_fields(sd_only), sd_only)
 })
 
 test_that("ensure_joint_panel_fields() completes a partly filled stan_data", {

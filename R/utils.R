@@ -58,6 +58,12 @@ check_scalar <- function(x, arg = deparse(substitute(x))) {
 #'   single value used for all. The default `0` gives the reference group.
 #'   `x_new_disp` defaults to `x_new`. Calls that differ only in these values
 #'   use the same posterior draws when run from the same random seed.
+#' @param target Whose incubation period is predicted. `"new_study"` is an
+#'   individual in a new study drawn from the between-study distributions,
+#'   `"observed"` uses the mean location and dispersion of the fitted studies,
+#'   and `"reference"` is a study with zero random effects. The default
+#'   `"auto"` is `"new_study"` with at least 5 datasets and `"observed"` with
+#'   fewer. Compare fits on one explicit target.
 #'
 #' @return A list with `summary`, a data frame with columns `x`, `median`,
 #'   `mean`, `low`, `high` and `model`, and `cdf_mat`, the CDF of each
@@ -65,7 +71,9 @@ check_scalar <- function(x, arg = deparse(substitute(x))) {
 #' @export
 compute_predictive_cdf <- function(fit, dist_name, x_seq = seq(0, 30, length.out = 500),
                                    n_draws = 500, L = 2000,
-                                   x_new = 0, x_new_disp = NULL) {
+                                   x_new = 0, x_new_disp = NULL,
+                                   target = c("auto", "new_study", "observed", "reference")) {
+  target <- match.arg(target)
 
   # Extract posterior samples
   sims <- rstan::extract(fit)
@@ -83,7 +91,7 @@ compute_predictive_cdf <- function(fit, dist_name, x_seq = seq(0, 30, length.out
     idx <- draws_idx[i]
     kappa <- sims$kappa[idx]
 
-    study <- .new_study_params(sims, idx, L, x_new)
+    study <- .new_study_params(sims, idx, L, x_new, target)
     locs  <- study$loc
     phis  <- study$phi
 
@@ -175,31 +183,38 @@ compute_predictive_cdf <- function(fit, dist_name, x_seq = seq(0, 30, length.out
   list(loc = loc, disp = disp)
 }
 
-# L study-level (loc, phi) pairs for a new study, from posterior draw idx.
-#
-# With n_datasets >= 5 they are drawn from the between-study distributions.
-# With fewer, mu0 and phi0 are confounded with the study effects and tau and
-# omega are prior-dominated, so the mean over the fitted studies is used
-# instead, as in the Stan generated quantities block. Covariate effects are
-# taken out of that mean before the new study's are added.
-.new_study_params <- function(sims, idx, L, x_new) {
-  few <- dim(sims$loc_d)[2] < 5
+# "auto" is a new study with at least 5 datasets. With fewer, tau and omega are
+# prior-dominated, so it is the mean of the fitted studies.
+.resolve_target <- function(target, n_datasets) {
+  if (target != "auto") return(target)
+  if (n_datasets < 5) "observed" else "new_study"
+}
+
+# L study-level (loc, phi) pairs from posterior draw idx, for the target in
+# compute_predictive_cdf(). For "observed", covariate effects are taken out of
+# the mean of the fitted studies before the new study's are added.
+.new_study_params <- function(sims, idx, L, x_new, target = "auto") {
+  target   <- .resolve_target(target, dim(sims$loc_d)[2])
   has_loc  <- length(x_new$loc) > 0
   has_disp <- length(x_new$disp) > 0
 
-  if (few) {
+  if (target == "observed") {
     loc_d <- if (has_loc) sims$mu0[idx] + sims$tau[idx] * sims$loc_d_raw[idx, ] else sims$loc_d[idx, ]
     loc   <- rep(mean(loc_d), L)
+  } else if (target == "reference") {
+    loc <- rep(sims$mu0[idx], L)
   } else {
     loc <- rnorm(L, mean = sims$mu0[idx], sd = sims$tau[idx])
   }
 
   if (is.null(sims$phi0)) {   # one phi shared by all studies
     phi <- rep(sims$phi[idx], L)
-  } else if (few) {
+  } else if (target == "observed") {
     phi_d <- if (has_disp) exp(sims$log_phi0[idx] + sims$omega[idx] * sims$log_phi_d_raw[idx, ]) else
       sims$phi_d[idx, ]
     phi   <- rep(mean(phi_d), L)
+  } else if (target == "reference") {
+    phi <- rep(sims$phi0[idx], L)
   } else {
     phi <- rlnorm(L, meanlog = sims$log_phi0[idx], sdlog = sims$omega[idx])
   }
@@ -233,21 +248,21 @@ compute_predictive_cdf <- function(fit, dist_name, x_seq = seq(0, 30, length.out
 #'   `c(14, 21)`, two commonly-referenced quarantine windows - the
 #'   manuscript itself does not specify a threshold; pick whatever is
 #'   policy-relevant for the intended use).
-#' @param n_draws,L,x_new,x_new_disp As in [compute_predictive_cdf()].
+#' @param n_draws,L,x_new,x_new_disp,target As in [compute_predictive_cdf()].
 #'
 #' @return A data frame, one row per threshold: `threshold`, `mean` (point
 #'   estimate), `low`/`high` (95% credible interval).
 #' @export
 compute_exceedance_probability <- function(fit, dist_name, thresholds = c(14, 21),
                                             n_draws = 500, L = 2000,
-                                            x_new = 0, x_new_disp = NULL) {
+                                            x_new = 0, x_new_disp = NULL, target = "auto") {
   # Thresholds are folded into x_seq as exact grid points (not approximated)
   # so 1 - CDF(threshold) never needs interpolation, just a column lookup.
   x_max <- max(thresholds) * 1.1
   x_seq <- sort(unique(c(seq(0, x_max, length.out = 500), thresholds)))
 
   res <- compute_predictive_cdf(fit, dist_name, x_seq = x_seq, n_draws = n_draws, L = L,
-                                x_new = x_new, x_new_disp = x_new_disp)
+                                x_new = x_new, x_new_disp = x_new_disp, target = target)
 
   rows <- lapply(thresholds, function(t) {
     col <- which.min(abs(res$summary$x - t))
@@ -343,7 +358,8 @@ compute_pathogen_exceedance_table <- function(all_results, model_weights = NULL,
 #'   (`_low`, `_high`).
 #' @export
 compute_sensitivity_table <- function(all_results, model_weights = NULL,
-                                      analyses = c("with_sensitivity", "filtered_by_family"),
+                                      analyses = c("with_sensitivity", "filtered_by_family",
+                                                   "tau_half_normal"),
                                       rhat_threshold = 1.05, n_draws = 4000L) {
   if (is.null(model_weights)) model_weights <- compute_pathogen_model_bayes_factors(all_results)
 
@@ -703,7 +719,9 @@ dataset_format_group <- function(d) {
 #'   Currently unused; reserved for future extension. Defaults to `0`.
 #' @param custom_priors Named list of prior overrides. Any values not supplied
 #'   fall back to distribution-appropriate defaults (see Details). Recognised
-#'   names: `mu0_sd`, `log_tau_mean`, `log_tau_sd`, `log_phi_mean`,
+#'   names: `mu0_sd`, `log_tau_mean`, `log_tau_sd`, `tau_half_normal_scale`
+#'   (if positive, a half-normal prior on `tau` with that scale replaces the
+#'   normal prior on `log_tau`), `log_phi_mean`,
 #'   `log_phi_sd`, `log_omega_mean`, `log_omega_sd`. `log_phi_mean`/`log_phi_sd`
 #'   are the prior for `log_phi0` (population-mean dispersion);
 #'   `log_omega_mean`/`log_omega_sd` are the prior for `log_omega`, the
@@ -803,6 +821,7 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
     mu0_sd        = 1.0,
     log_tau_mean  = 0.2,
     log_tau_sd    = 0.5,
+    tau_half_normal_scale = 0,
     log_phi_mean  = dist_defaults$log_phi_mean,
     log_phi_sd    = dist_defaults$log_phi_sd,
     # Between-study SD of log dispersion (log_phi_d), analogous to log_tau
@@ -1155,6 +1174,7 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
   stan_data$mu0_sd        <- custom_priors$mu0_sd
   stan_data$log_tau_mean  <- custom_priors$log_tau_mean
   stan_data$log_tau_sd    <- custom_priors$log_tau_sd
+  stan_data$tau_half_normal_scale <- custom_priors$tau_half_normal_scale
   stan_data$log_phi_mean  <- custom_priors$log_phi_mean
   stan_data$log_phi_sd    <- custom_priors$log_phi_sd
   stan_data$log_omega_mean <- custom_priors$log_omega_mean
@@ -1237,48 +1257,31 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
 
 #' Add empty covariate fields to an existing `stan_data`
 #'
-#' The Stan models require the covariate fields, which `stan_data` saved by
-#' earlier versions does not have. This adds the zero-column defaults (no
-#' covariates) and leaves existing values alone.
+#' The Stan models require the covariate fields and `tau_half_normal_scale`,
+#' which `stan_data` saved by earlier versions does not have. This adds the
+#' defaults (no covariates, normal prior on `log_tau`) and leaves existing
+#' values alone.
 #'
 #' @param stan_data A Stan data list.
-#' @return The same list with all covariate fields present.
+#' @return The same list with all these fields present.
 #' @export
 ensure_covariate_fields <- function(stan_data) {
   empty <- .covariate_matrix(NULL, stan_data[["n_datasets"]], "X")
   defaults <- list(n_cov_loc = 0L, X_loc = empty, beta_loc_sd = 0.5,
-                   n_cov_disp = 0L, X_disp = empty, gamma_disp_sd = 0.5)
+                   n_cov_disp = 0L, X_disp = empty, gamma_disp_sd = 0.5,
+                   tau_half_normal_scale = 0)
   c(stan_data, defaults[setdiff(names(defaults), names(stan_data))])
 }
 
-# Panel counts for the joint model's 3D composite quadrature.
+# Panel counts for the joint model's nested quadrature.
 #
-# The joint rule is a tensor product, so cost grows as the PRODUCT of the
-# three per-dimension panel counts (times 7^3 nodes), not their sum as in the
-# factorised model.
-#
-# Deliberately BALANCED, not proportional to the per-statistic rho counts the
-# factorised model uses. Total error is governed by the worst-resolved
-# dimension, so spending the budget unevenly is actively counterproductive.
-# Measured on COVID-19 d11 (n=2907, lognormal, median+range), against a
-# converged (10,10,8) reference:
-#
-#   panels    nodes    abs error
-#   1,1,1       343     1.697      <- old single-panel rule's resolution
-#   2,2,2     2,744     0.0345
-#   3,3,3     9,261     0.0045
-#   5,5,2    17,150     0.0653     <- rho-proportional: 6x the nodes of
-#                                     (2,2,2) for twice the error
-#   4,4,4    21,952     0.0002
-#
-# So: take the difficulty signal from the rho rule (the max across the three
-# statistics), but spend it evenly, capped by a node budget. Budget 10000
-# admits 3 panels/dimension, which is ~375x more accurate than the old rule
-# at ~74x its node count; the corpus's easier datasets fall below the cap and
-# cost proportionally less.
+# Takes the hardest of the three per-statistic rho counts and uses it for all
+# three, capped so (outer nodes) x (inner nodes) stays within node_budget.
+# Checks in POINT1_LIKELIHOOD_MATHS.md Part J.
 .joint_panel_counts <- function(p1, p2, p3, node_budget = 10000L, nodes_per_panel = 7L) {
   stopifnot(length(p1) == length(p2), length(p2) == length(p3))
-  m_max <- max(1L, as.integer(floor(node_budget^(1 / 3) / nodes_per_panel)))
+  # nested rule: (7m outer nodes) x (7m + 7m inner nodes)
+  m_max <- max(1L, as.integer(floor(sqrt(node_budget / 2) / nodes_per_panel)))
   # Unnamed by design: columns 1-3 are the three dimensions positionally, and
   # dimnames would otherwise leak into single-element extractions downstream.
   m <- unname(pmax(1L, pmin(as.integer(pmax(p1, p2, p3)), m_max)))
@@ -1293,20 +1296,24 @@ ensure_covariate_fields <- function(stan_data) {
 #' `analysis/compare_factorised_vs_joint.R` deliberately reuses rather than
 #' re-preparing) do not have them, and the model would fail to initialise with
 #' "variable does not exist". This derives them from the factorised
-#' `n_panels_stat*` fields already present and leaves existing values alone.
+#' `n_panels_stat*` fields whenever those are present, so counts stored under
+#' an older cap are brought up to date.
 #'
 #' @param stan_data A Stan data list.
 #' @return The same list with `n_panels_joint1/2/3` guaranteed present.
 #' @export
 ensure_joint_panel_fields <- function(stan_data) {
-  if (all(paste0("n_panels_joint", 1:3) %in% names(stan_data))) return(stan_data)
   if (is.null(stan_data$n_panels_stat1)) {
+    if (all(paste0("n_panels_joint", 1:3) %in% names(stan_data))) return(stan_data)
     stop("stan_data has no n_panels_stat1; cannot derive joint panel counts.",
          call. = FALSE)
   }
-  jp <- .joint_panel_counts(stan_data$n_panels_stat1,
-                            stan_data$n_panels_stat2,
-                            stan_data$n_panels_stat3)
+  # the joint gamma model keeps the counts that follow from 24 panels
+  p24 <- rep(24L, length(stan_data$n_panels_stat1))
+  jp <- if (identical(as.integer(stan_data$dist_type), 2L)) .joint_panel_counts(p24, p24, p24) else
+    .joint_panel_counts(stan_data$n_panels_stat1,
+                        stan_data$n_panels_stat2,
+                        stan_data$n_panels_stat3)
   stan_data$n_panels_joint1 <- as.array(jp[, 1])
   stan_data$n_panels_joint2 <- as.array(jp[, 2])
   stan_data$n_panels_joint3 <- as.array(jp[, 3])
@@ -2348,7 +2355,9 @@ pre_inference_checks <- function(datasets,
 
   # ── Check 2: Prior predictive compatibility ────────────────────────────────
   mu0_draws  <- stats::rnorm(n_sim, stan_data$mu0_mean, stan_data$mu0_sd)
-  tau_draws  <- exp(stats::rnorm(n_sim, stan_data$log_tau_mean, stan_data$log_tau_sd))
+  hn_scale   <- stan_data$tau_half_normal_scale
+  tau_draws  <- if (!is.null(hn_scale) && hn_scale > 0) abs(stats::rnorm(n_sim, 0, hn_scale)) else
+    exp(stats::rnorm(n_sim, stan_data$log_tau_mean, stan_data$log_tau_sd))
   phi_draws  <- exp(stats::rnorm(n_sim, stan_data$log_phi_mean, stan_data$log_phi_sd))
   loc_draws  <- stats::rnorm(n_sim, mu0_draws, tau_draws)
 
@@ -3467,9 +3476,10 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
            error = function(e) list(error = paste("unreadable result file:", conditionMessage(e))))
 }
 
-# Can a stored fit (or skip marker) be reused for these datasets? Failed fits
-# are only reusable when `retry_failed` is FALSE.
-.result_is_current <- function(result, datasets, retry_failed = TRUE, model_md5 = NULL) {
+# Can a stored fit (or skip marker) be reused for these datasets and prior
+# overrides? Failed fits are only reusable when `retry_failed` is FALSE.
+.result_is_current <- function(result, datasets, retry_failed = TRUE, model_md5 = NULL,
+                               custom_priors = NULL) {
   if (is.null(result)) return(FALSE)
   if (!is.null(model_md5) && !isTRUE(result$skipped) &&
       !isTRUE(result$model_md5 %in% model_md5)) return(FALSE)
@@ -3478,6 +3488,11 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
   }
   if (is.null(result$fit) && !isTRUE(result$skipped)) return(FALSE)
   if (isTRUE(result$timed_out) && retry_failed) return(FALSE)
+  if (!is.null(result$fit)) {
+    for (p in names(custom_priors)) {
+      if (!isTRUE(all.equal(result$stan_data[[p]], custom_priors[[p]]))) return(FALSE)
+    }
+  }
   identical(result$datasets, datasets)
 }
 
@@ -3583,8 +3598,9 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
 #'   use for this task - the caller decides hierarchical vs. shared-phi per
 #'   family, see `analysis/main_analysis.R`'s `SHARED_PHI_FAMILIES`),
 #'   `output_file` (path to save this task's result to, replacing any existing
-#'   file), and optionally `model_md5` (stored with the result) and
-#'   `timeout_secs` (this task's own time limit).
+#'   file), and optionally `model_md5` (stored with the result),
+#'   `timeout_secs` (this task's own time limit) and `custom_priors` (passed to
+#'   [prepare_stan_data_from_datasets()]).
 #' @param chains_per_fit Chains used within each individual fit (passed to
 #'   [fit_with_escalation()] tiers implicitly - currently fixed at 4 within
 #'   that function; this argument only affects the core-budget arithmetic
@@ -3639,7 +3655,8 @@ fit_corpus_parallel <- function(tasks, chains_per_fit = 4, reserve_cores = 4,
   run_task <- function(task) {
     dist_type <- c(lognormal = 1L, gamma = 2L, weibull = 3L, burr = 4L, gengamma = 5L)[[task$dist_name]]
     stan_data <- tryCatch(
-      prepare_stan_data_from_datasets(task$datasets, dist_type = dist_type),
+      prepare_stan_data_from_datasets(task$datasets, dist_type = dist_type,
+                                      custom_priors = if (is.null(task$custom_priors)) list() else task$custom_priors),
       error = function(e) { message("  [", task$label, "] prepare_stan_data failed: ", conditionMessage(e)); NULL }
     )
     if (is.null(stan_data)) { save_error(task, "prepare_stan_data failed"); return(invisible(NULL)) }
@@ -4967,7 +4984,7 @@ generate_hierarchical_data_mixed <- function(n_datasets,
       n_panels_stat1 = as.array(n_panels_stat1),
       n_panels_stat2 = as.array(n_panels_stat2),
       n_panels_stat3 = as.array(n_panels_stat3),
-      # Capped counts for the joint model's 3D tensor rule (see
+      # Capped counts for the joint model's nested rule (see
       # .joint_panel_counts()); ignored by the factorised model.
       n_panels_joint1 = as.array(n_panels_joint[, 1]),
       n_panels_joint2 = as.array(n_panels_joint[, 2]),
