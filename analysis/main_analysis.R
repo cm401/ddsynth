@@ -256,8 +256,8 @@ subgroup_config <- list(
     # benchmark (e.g. Lessler et al.) - no source pools them. H2N2 is
     # grouped with "seasonal" on transmission biology (human-adapted,
     # person-to-person, like H1N1/H3N2) despite having caused the 1957
-    # pandemic, unlike H5N1's avian route. "nonseasonal" duplicates the
-    # H5N1 subgroup above under a clearer reporting label.
+    # pandemic, unlike H5N1's avian route. "nonseasonal" holds the avian
+    # subtypes H5N1, H5N6 and H7N9.
     seasonal    = list(subgroup = c('H1N1', 'H2N2', 'H3N2', 'Influenza A', 'Influenza B')),
     nonseasonal = list(subgroup = c('H5N1', 'H5N6', 'H7N9'))
   )
@@ -513,9 +513,13 @@ for (pathogen in names(pathogen_registry)) {
       stored <- all_results[[pathogen]][[label]][[dist_name]]
       if (!is.null(stored) &&
           !.result_is_current(stored, .datasets_for(label, dist_name), RETRY_FAILED,
-                              .current_md5, analyses[[label]]$custom_priors)) {
-        message("  Discarding stored result for ", label, " / ", dist_name,
-                if (is.null(stored$error)) " (datasets, priors or model changed)." else " (failed earlier).")
+                              .current_md5, analyses[[label]]$custom_priors,
+                              force_skip = dist_name %in% FORCE_SKIP[[pathogen]])) {
+        # a gate skip is decided again below, without a message
+        if (!isTRUE(stored$skipped) || identical(stored$reason, "force_skip")) {
+          message("  Discarding stored result for ", label, " / ", dist_name,
+                  if (is.null(stored$error)) " (datasets, priors, model or forced skip changed)." else " (failed earlier).")
+        }
         all_results[[pathogen]][[label]][[dist_name]] <- NULL
       } else if (!is.null(stored$fit) && !isTRUE(stored$model_md5 %in% .model_md5)) {
         old_models <- c(old_models, paste(pathogen, label, dist_name, sep = "/"))
@@ -524,8 +528,8 @@ for (pathogen in names(pathogen_registry)) {
   }
 
   # ── Fast-skip if this pathogen is entirely complete ─────────────────────────
-  # A slot is considered complete when it holds a non-NULL value — including the
-  # sentinel list(skipped = TRUE, ...) stored below when the GG heuristic fires.
+  # A slot is complete when it holds a fit or a forced skip that still applies.
+  # Skips decided by a gate were dropped above and are decided again below.
   all_done <- all(vapply(names(analyses), function(label) {
     all(vapply(names(DIST_CODES), function(dist_name) {
       length(.datasets_for(label, dist_name)) == 0 ||
@@ -554,7 +558,7 @@ for (pathogen in names(pathogen_registry)) {
         next
       }
 
-      # Skip if already done (includes the skipped-GG sentinel)
+      # Skip if already done
       if (!is.null(all_results[[pathogen]][[analysis_label]][[dist_name]])) {
         message("\n  [SKIP] ", pathogen, " / ", analysis_label, " / ", dist_name,
                 " — already in results.")
@@ -562,7 +566,7 @@ for (pathogen in names(pathogen_registry)) {
       }
 
       # Reliability gates and model choice (production_fit_plan(), R/production.R).
-      # A skipped slot stores a sentinel, so it counts as complete on a rerun.
+      # A skipped slot stores a sentinel with its reason.
       plan <- production_fit_plan(dist_name, analysis_datasets, stan_model, stan_model_shared_phi,
                                   force_skip = dist_name %in% FORCE_SKIP[[pathogen]])
       if (!is.null(plan$skip)) {

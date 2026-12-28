@@ -31,14 +31,18 @@ if a method uses it.}
 
 \item{timeout_secs}{Time limit of one task.}
 
-\item{retry_errors}{Rerun tasks whose stored result is an error.}
+\item{retry_errors}{Rerun tasks that ended in an error or a timeout,
+including fits cut off by the time limit and scored at an earlier tier.}
 }
 \value{
-A list of tasks.
+A list of tasks, with the manifest of all tasks of the call,
+stored or not, as attribute \code{"manifest"}.
 }
 \description{
 One task per cell, replicate and method, for \code{\link[=fit_corpus_parallel]{fit_corpus_parallel()}}. The
 replicate number is the seed, so a study is the same in every cell. Tasks
-whose result file exists are left out, which makes a rerun resume.
-\code{retry_errors} also reruns tasks that ended in an error or a timeout.
+whose result file exists are left out, which makes a rerun resume. Each task
+carries a fingerprint of its cell, method, scoring and Stan code, written to
+\code{manifest.csv} in \code{out_dir}. A stored result with another fingerprint stops
+the call, since it belongs to a different design.
 }

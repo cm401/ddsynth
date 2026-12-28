@@ -10,6 +10,16 @@
 # Seconds of a task's time limit kept back for scoring the fit.
 .SIM_SCORE_SECS <- 180
 
+# Part of every task fingerprint. Raise it when the R code for generation,
+# priors, fitting or scoring changes, which the fingerprint cannot see.
+.SIM_VERSION <- 1L
+
+# Upper end of the Burr XII moment penalty in the Stan models (kappa * phi).
+.SIM_BARRIER_END <- 4.5
+
+# Result classes that 'retry_errors' runs again.
+.SIM_RETRY <- c("error", "timeout", "partial", "corrupt")
+
 # One row of point estimate and central intervals from per-draw values.
 .sim_summarise_draws <- function(x, levels = .SIM_LEVELS) {
   out <- data.frame(estimate = stats::median(x, na.rm = TRUE), mean = mean(x, na.rm = TRUE))
@@ -49,6 +59,17 @@
   }))
 }
 
+# Share of draws in which the Burr XII moment penalty is active. It acts on
+# kappa times the dispersion of each mean and SD study, so it is NA without one.
+.sim_near_barrier <- function(sims, dist_name, summary_type) {
+  if (dist_name != "burr" || is.null(summary_type) || !any(summary_type == 3L)) return(NA_real_)
+  phi_d <- sims[["phi_d"]]
+  if (is.null(phi_d)) return(mean(sims[["kappa"]] * sims[["phi"]] < .SIM_BARRIER_END))
+  if (ncol(phi_d) != length(summary_type)) stop("'summary_type' does not match the fit.", call. = FALSE)
+  kc <- sims[["kappa"]] * phi_d[, summary_type == 3L, drop = FALSE]
+  mean(apply(kc, 1L, min) < .SIM_BARRIER_END)
+}
+
 #' Score one fit against the truth of its simulation cell
 #'
 #' Computes the predictive quantiles and exceedance probabilities reported in
@@ -63,13 +84,15 @@
 #' @param n_draws,L Posterior draws and study-level draws per posterior draw,
 #'   as in [compute_predictive_cdf()].
 #' @param seed Seed for the predictive draws.
+#' @param summary_type Summary types of the fitted studies, for the Burr XII
+#'   barrier diagnostic. `NULL` leaves that diagnostic `NA`.
 #'
 #' @return A list with `estimates` (one row per target, measure and
 #'   probability), `hyper` (posterior summaries of the hyperparameters) and
 #'   `diagnostics` (one row).
 #' @export
 evaluate_fit <- function(fit, dist_name, truth, probs = c(0.5, 0.95, 0.99),
-                         n_draws = 4000L, L = 250L, seed = 1L) {
+                         n_draws = 4000L, L = 250L, seed = 1L, summary_type = NULL) {
   dist_name <- match.arg(dist_name, names(.SIM_DIST))
   if (!is.list(truth) || is.null(names(truth)) ||
       !all(names(truth) %in% c("new_study", "observed"))) {
@@ -94,13 +117,16 @@ evaluate_fit <- function(fit, dist_name, truth, probs = c(0.5, 0.95, 0.99),
   s <- rstan::summary(fit)$summary
   sp <- rstan::get_sampler_params(fit, inc_warmup = FALSE)
   phi <- if (!is.null(sims[["phi0"]])) sims[["phi0"]] else sims[["phi"]]
+  barrier <- .sim_near_barrier(sims, dist_name, summary_type)
   diagnostics <- data.frame(
     max_rhat = max(s[, "Rhat"], na.rm = TRUE),
     min_ess = min(s[, "n_eff"], na.rm = TRUE),
     divergences = sum(vapply(sp, function(z) sum(z[, "divergent__"]), numeric(1))),
     draws = sum(vapply(sp, nrow, integer(1))),
-    # share of draws within 10 percent of the Burr XII moment barrier
-    near_barrier = if (dist_name == "burr") mean(sims[["kappa"]] * phi < 4.4) else NA_real_
+    # share of draws with a mean and SD study inside the Burr XII penalty
+    near_barrier = barrier,
+    # the same for the population dispersion, whether or not a penalty applies
+    near_barrier_pop = if (dist_name == "burr") mean(sims[["kappa"]] * phi < .SIM_BARRIER_END) else NA_real_
   )
   list(estimates = estimates, hyper = .sim_hyper(sims, dist_name %in% c("burr", "gengamma")), diagnostics = diagnostics)
 }
@@ -129,6 +155,9 @@ simulation_method <- function(name = "PROD", family = NULL, subset = c("F", "I",
     stop("'name' must be one word of letters, digits, '+' or '-'.", call. = FALSE)
   }
   if (!is.null(family)) family <- match.arg(family, names(.SIM_DIST))
+  if (isTRUE(filter) && !isTRUE(gg_gate)) {
+    stop("'filter = TRUE' needs 'gg_gate = TRUE', the dataset checks apply the gate.", call. = FALSE)
+  }
   structure(list(name = name, family = family, subset = match.arg(subset), filter = isTRUE(filter),
                  model = match.arg(model), custom_priors = custom_priors,
                  gg_gate = isTRUE(gg_gate)),
@@ -167,10 +196,73 @@ compile_original_model <- function() {
 # Result of a task that ended before a fit could be scored.
 .sim_no_fit <- function(task, status, ...) {
   c(list(cell = task$cell$name, replicate = task$replicate, method = task$method$name,
-         family = task$family, status = status), list(...))
+         family = task$family, fingerprint = task$fingerprint, status = status), list(...))
 }
 
-# One simulation task: generate, filter, plan, fit and score, returning the
+# md5 of an R object. The serialisation header holds the R version, so it is
+# left out.
+.sim_md5 <- function(x) {
+  tmp <- tempfile()
+  on.exit(unlink(tmp), add = TRUE)
+  writeBin(serialize(x, NULL, version = 2)[-(1:14)], tmp)
+  unname(tools::md5sum(tmp))
+}
+
+# Identifies everything that decides the result of a cell and method, apart
+# from the replicate. Models enter through their Stan code.
+.sim_fingerprint <- function(cell, method, family, probs, model_ids) {
+  .sim_md5(list(version = .SIM_VERSION, cell = unclass(cell), method = unclass(method),
+                family = family, probs = probs, levels = .SIM_LEVELS, first_tier = .SIM_FIRST_TIER,
+                models = model_ids))
+}
+
+.sim_model_id <- function(m) .sim_md5(if (inherits(m, "stanmodel")) m@model_code else m)
+
+# One class per stored result, used for scheduling and for collection.
+# "partial" is a fit cut off by the time limit and scored at an earlier tier,
+# "budget_stop" one that ended the ladder early by itself.
+.sim_result_class <- function(r) {
+  if (!is.list(r)) return("corrupt")
+  if (!is.null(r$error)) {
+    return(if (grepl("^unreadable|^no output", r$error)) "corrupt" else
+      if (grepl("timed out", r$error)) "timeout" else "error")
+  }
+  if (is.null(r$status)) return("corrupt")
+  if (r$status == "skipped") return("gate_skip")
+  if (r$status != "fitted") return("no_fit")
+  d <- r$diagnostics
+  if (isTRUE(d$timed_out)) return("partial")
+  if (identical(as.character(d$stopped), "time budget")) "budget_stop" else "fitted"
+}
+
+# Text columns are read as text, so a fingerprint of digits stays one.
+.sim_read_manifest <- function(file) {
+  utils::read.csv(file, stringsAsFactors = FALSE,
+                  colClasses = c(label = "character", cell = "character", method = "character",
+                                 replicate = "integer", family = "character", fingerprint = "character"))
+}
+
+# Adds the rows of a task list to the manifest of its folder. A label that is
+# already there with another fingerprint belongs to a different design.
+.sim_write_manifest <- function(manifest, out_dir) {
+  file <- file.path(out_dir, "manifest.csv")
+  if (file.exists(file)) {
+    old <- .sim_read_manifest(file)
+    both <- merge(old, manifest, by = "label", suffixes = c(".old", ".new"))
+    clash <- both$label[both$fingerprint.old != both$fingerprint.new]
+    if (length(clash) > 0L) {
+      stop(length(clash), " task(s) in '", out_dir, "' were set up for a different design, first ",
+           clash[1], ". Use a new folder.", call. = FALSE)
+    }
+    manifest <- rbind(old, manifest[!manifest$label %in% old$label, names(old)])
+  }
+  tmp <- paste0(file, ".tmp", Sys.getpid())
+  utils::write.csv(manifest, tmp, row.names = FALSE)
+  file.rename(tmp, file)
+  invisible(manifest)
+}
+
+# One simulation task, which generates, filters, plans, fits and scores, returning the
 # compact result that the pool stores.
 .run_simulation_task <- function(task) {
   t0 <- Sys.time()
@@ -192,8 +284,8 @@ compile_original_model <- function() {
     datasets <- filtered$datasets
   }
 
-  # the original model has no gates of its own
-  plan <- if (method$model == "orig") list(burr_fallback = FALSE, shared_phi = TRUE) else
+  # only the production method runs the gates, a forced model has none
+  plan <- if (method$model != "plan") list(burr_fallback = NA, shared_phi = method$model != "hier") else
     production_fit_plan(task$family, datasets, task$models$hier, task$models$shared,
                         gg_gate = method$gg_gate)
   if (!is.null(plan$skip)) return(.sim_no_fit(task, "skipped", reason = plan$skip))
@@ -211,7 +303,8 @@ compile_original_model <- function() {
     truth$observed <- true_observed_quantiles(rep, task$probs)
   }
   score <- function(res, timed_out = FALSE) {
-    scored <- evaluate_fit(res$fit, task$family, truth, probs = task$probs, seed = task$seed)
+    scored <- evaluate_fit(res$fit, task$family, truth, probs = task$probs, seed = task$seed,
+                           summary_type = if (model_used != "orig") stan_data$summary_type)
     scored$diagnostics <- cbind(scored$diagnostics, data.frame(
       converged = res$converged, tier = res$tier_label, tiers_tried = nrow(res$tiers_tried),
       stopped = if (is.null(res$stopped)) NA_character_ else res$stopped, timed_out = timed_out,
@@ -220,7 +313,7 @@ compile_original_model <- function() {
       fit_secs = if (is.null(res$runtime_secs)) NA_real_ else res$runtime_secs,
       total_secs = as.numeric(Sys.time() - t0, units = "secs")))
     c(list(cell = task$cell$name, replicate = task$replicate, method = method$name,
-           family = task$family, status = "fitted"), scored)
+           family = task$family, fingerprint = task$fingerprint, status = "fitted"), scored)
   }
   # An unconverged tier is scored and kept, in case a later tier is cut off.
   # The fit stops early enough to leave time for scoring, net of the checks.
@@ -231,7 +324,7 @@ compile_original_model <- function() {
     first_tier = .SIM_FIRST_TIER,
     on_tier = function(best) .save_rds_atomic(score(best, timed_out = TRUE), partial_file))
   out <- score(res)
-  unlink(partial_file)
+  unlink(c(partial_file, paste0(task$output_file, ".prev")))
   out
 }
 
@@ -239,8 +332,10 @@ compile_original_model <- function() {
 #'
 #' One task per cell, replicate and method, for [fit_corpus_parallel()]. The
 #' replicate number is the seed, so a study is the same in every cell. Tasks
-#' whose result file exists are left out, which makes a rerun resume.
-#' `retry_errors` also reruns tasks that ended in an error or a timeout.
+#' whose result file exists are left out, which makes a rerun resume. Each task
+#' carries a fingerprint of its cell, method, scoring and Stan code, written to
+#' `manifest.csv` in `out_dir`. A stored result with another fingerprint stops
+#' the call, since it belongs to a different design.
 #'
 #' @param cells List of cells from [simulation_cell()], each with a `name`.
 #' @param replicates Integer vector of replicate numbers.
@@ -250,9 +345,11 @@ compile_original_model <- function() {
 #' @param out_dir Folder for the result files.
 #' @param probs Probabilities of the scored quantiles.
 #' @param timeout_secs Time limit of one task.
-#' @param retry_errors Rerun tasks whose stored result is an error.
+#' @param retry_errors Rerun tasks that ended in an error or a timeout,
+#'   including fits cut off by the time limit and scored at an earlier tier.
 #'
-#' @return A list of tasks.
+#' @return A list of tasks, with the manifest of all tasks of the call,
+#'   stored or not, as attribute `"manifest"`.
 #' @export
 simulation_tasks <- function(cells, replicates, methods, models, out_dir,
                              probs = c(0.5, 0.95, 0.99), timeout_secs = 30 * 60,
@@ -272,22 +369,45 @@ simulation_tasks <- function(cells, replicates, methods, models, out_dir,
   }
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
-  tasks <- list()
+  model_ids <- vapply(models[needed], .sim_model_id, character(1))
+  tasks <- list(); manifest <- list(); foreign <- character(0)
   for (cl in cells) {
     truth <- true_population_quantiles(cl, probs)
     for (m in methods) {
       family <- if (is.null(m$family)) names(.SIM_DIST)[cl$dist_type] else m$family
-      for (r in replicates) {
-        label <- sprintf("%s__%s__r%04d", cl$name, m$name, r)
-        file <- file.path(out_dir, paste0(label, ".rds"))
-        if (file.exists(file) && !(retry_errors && !is.null(.read_rds_safe(file)$error))) next
+      fingerprint <- .sim_fingerprint(cl, m, family, probs, model_ids)
+      labels <- sprintf("%s__%s__r%04d", cl$name, m$name, replicates)
+      manifest[[length(manifest) + 1L]] <- data.frame(
+        label = labels, cell = cl$name, method = m$name, replicate = as.integer(replicates), family = family,
+        fingerprint = fingerprint, stringsAsFactors = FALSE)
+      for (i in seq_along(replicates)) {
+        file <- file.path(out_dir, paste0(labels[i], ".rds"))
+        if (file.exists(file)) {
+          stored <- .read_rds_safe(file)
+          class <- .sim_result_class(stored)
+          # the pool writes errors and timeouts without a fingerprint
+          if (!class %in% c("error", "timeout", "corrupt") &&
+              !identical(stored$fingerprint, fingerprint)) {
+            foreign <- c(foreign, labels[i])
+            next
+          }
+          if (!(retry_errors && class %in% .SIM_RETRY)) next
+        }
         tasks[[length(tasks) + 1L]] <- list(
-          label = label, output_file = file, run = .run_simulation_task, cell = cl, replicate = r,
-          seed = as.integer(r), method = m, family = family, models = models, truth = truth,
-          probs = probs, timeout_secs = timeout_secs)
+          label = labels[i], output_file = file, run = .run_simulation_task, cell = cl,
+          replicate = replicates[i], seed = as.integer(replicates[i]), method = m, family = family,
+          models = models, truth = truth, probs = probs, timeout_secs = timeout_secs,
+          fingerprint = fingerprint)
       }
     }
   }
+  if (length(foreign) > 0L) {
+    stop(length(foreign), " stored result(s) in '", out_dir, "' come from a different design, first ",
+         foreign[1], ". Use a new folder.", call. = FALSE)
+  }
+  manifest <- do.call(rbind, manifest)
+  .sim_write_manifest(manifest, out_dir)
+  attr(tasks, "manifest") <- manifest
   tasks
 }
 
@@ -295,6 +415,8 @@ simulation_tasks <- function(cells, replicates, methods, models, out_dir,
 #'
 #' Runs the tasks of [simulation_tasks()] through [fit_corpus_parallel()], one
 #' task per core with its chains in sequence, so no chain workers are spawned.
+#' A stored result that is run again is kept as `.prev` until the new one is
+#' written.
 #'
 #' @param tasks Tasks from [simulation_tasks()].
 #' @param reserve_cores Cores left free.
@@ -303,6 +425,10 @@ simulation_tasks <- function(cells, replicates, methods, models, out_dir,
 #' @export
 run_simulation_tasks <- function(tasks, reserve_cores = 4) {
   if (length(tasks) == 0L) return(invisible(character(0)))
+  # the pool deletes a task's old result before it starts
+  for (f in vapply(tasks, `[[`, character(1), "output_file")) {
+    if (file.exists(f)) file.copy(f, paste0(f, ".prev"), overwrite = TRUE)
+  }
   old <- options(mc.cores = 1L)
   on.exit(options(old), add = TRUE)
   fit_corpus_parallel(tasks, chains_per_fit = 1, reserve_cores = reserve_cores,
@@ -324,33 +450,63 @@ run_simulation_tasks <- function(tasks, reserve_cores = 4) {
 
 #' Collect the stored results of the simulation study
 #'
-#' @param out_dir Folder written by the tasks of [simulation_tasks()].
+#' Reads the results listed in the manifest of the folder and classes each one
+#' with the classifier that scheduling uses. Results of another design, files
+#' outside the manifest and unreadable files are reported and left out.
 #'
-#' @return A list of three data frames, `estimates`, `hyper` and `runs` (one
-#'   row per task, including those that were skipped, failed or timed out).
+#' @param out_dir Folder written by the tasks of [simulation_tasks()].
+#' @param manifest Data frame of the tasks to collect, as the `"manifest"`
+#'   attribute of [simulation_tasks()]. Defaults to `manifest.csv` in `out_dir`.
+#'
+#' @return A list of data frames. `runs` has one row per task of the manifest
+#'   with its `class` (`"fitted"`, `"budget_stop"`, `"partial"`, `"gate_skip"`,
+#'   `"no_fit"`, `"error"`, `"timeout"`, `"corrupt"`, `"incompatible"` or
+#'   `"missing"`). `estimates` and `hyper` hold the scored fits, with `class`
+#'   and `converged`. `extra` lists result files outside the manifest.
 #' @export
-collect_simulation_results <- function(out_dir) {
-  files <- list.files(out_dir, pattern = "\\.rds$", full.names = TRUE)
-  res <- lapply(files, .read_rds_safe)
-  id <- function(r, f) {
-    if (is.null(r$cell)) {   # written by the pool for an error or a timeout
-      parts <- strsplit(sub("\\.rds$", "", basename(f)), "__", fixed = TRUE)[[1]]
-      return(data.frame(cell = parts[1], method = parts[2],
-                        replicate = as.integer(sub("^r", "", parts[3])),
-                        family = NA_character_, status = "error"))
-    }
-    data.frame(cell = r$cell, method = r$method, replicate = r$replicate,
-               family = r$family, status = r$status)
+collect_simulation_results <- function(out_dir, manifest = NULL) {
+  if (is.null(manifest)) {
+    file <- file.path(out_dir, "manifest.csv")
+    if (!file.exists(file)) stop("'", out_dir, "' has no manifest.csv.", call. = FALSE)
+    manifest <- .sim_read_manifest(file)
   }
-  ids <- Map(id, res, files)
-  part <- function(name) .rbind_fill(Map(function(r, i) {
-    if (is.null(r[[name]])) NULL else cbind(i[c("cell", "method", "replicate", "family")], r[[name]],
-                                            row.names = NULL)
-  }, res, ids))
-  runs <- .rbind_fill(Map(function(r, i) {
-    extra <- if (!is.null(r$diagnostics)) r$diagnostics else
+  if (anyDuplicated(manifest$label)) stop("the manifest lists a task twice.", call. = FALSE)
+  stored <- sub("\\.rds$", "", list.files(out_dir, pattern = "\\.rds$"))
+  ids <- c("cell", "method", "replicate", "family")
+  read <- function(i) {
+    m <- manifest[i, ]
+    file <- file.path(out_dir, paste0(m$label, ".rds"))
+    if (!file.exists(file)) return(list(class = "missing"))
+    r <- .read_rds_safe(file)
+    class <- .sim_result_class(r)
+    # a failed rerun falls back on the result it was meant to replace
+    if (class %in% c("error", "timeout", "corrupt") && file.exists(paste0(file, ".prev"))) {
+      prev <- .read_rds_safe(paste0(file, ".prev"))
+      if (identical(prev$fingerprint, m$fingerprint)) {
+        r <- prev
+        class <- .sim_result_class(r)
+      }
+    }
+    if (!class %in% c("error", "timeout", "corrupt")) {
+      same <- identical(r$cell, m$cell) && identical(r$method, m$method) &&
+        isTRUE(r$replicate == m$replicate)
+      if (!same || !identical(r$fingerprint, m$fingerprint)) return(list(class = "incompatible"))
+    }
+    c(r, list(class = class))
+  }
+  res <- lapply(seq_len(nrow(manifest)), read)
+  class <- vapply(res, `[[`, character(1), "class")
+  scored <- class %in% c("fitted", "budget_stop", "partial")
+  part <- function(name) .rbind_fill(lapply(which(scored), function(i) {
+    cbind(manifest[i, ids], class = class[i], converged = isTRUE(res[[i]]$diagnostics$converged),
+          res[[i]][[name]], row.names = NULL)
+  }))
+  runs <- .rbind_fill(lapply(seq_along(res), function(i) {
+    r <- res[[i]]
+    extra <- if (scored[i]) r$diagnostics else
       data.frame(reason = if (!is.null(r$reason)) r$reason else if (!is.null(r$error)) r$error else NA_character_)
-    cbind(i, extra, row.names = NULL)
-  }, res, ids))
-  list(estimates = part("estimates"), hyper = part("hyper"), runs = runs)
+    cbind(manifest[i, ids], class = class[i], extra, row.names = NULL)
+  }))
+  list(estimates = part("estimates"), hyper = part("hyper"), runs = runs,
+       extra = setdiff(stored, manifest$label))
 }

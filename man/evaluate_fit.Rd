@@ -11,7 +11,8 @@ evaluate_fit(
   probs = c(0.5, 0.95, 0.99),
   n_draws = 4000L,
   L = 250L,
-  seed = 1L
+  seed = 1L,
+  summary_type = NULL
 )
 }
 \arguments{
@@ -28,6 +29,9 @@ evaluate_fit(
 as in \code{\link[=compute_predictive_cdf]{compute_predictive_cdf()}}.}
 
 \item{seed}{Seed for the predictive draws.}
+
+\item{summary_type}{Summary types of the fitted studies, for the Burr XII
+barrier diagnostic. \code{NULL} leaves that diagnostic \code{NA}.}
 }
 \value{
 A list with \code{estimates} (one row per target, measure and

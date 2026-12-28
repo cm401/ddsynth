@@ -4,15 +4,23 @@
 \alias{collect_simulation_results}
 \title{Collect the stored results of the simulation study}
 \usage{
-collect_simulation_results(out_dir)
+collect_simulation_results(out_dir, manifest = NULL)
 }
 \arguments{
 \item{out_dir}{Folder written by the tasks of \code{\link[=simulation_tasks]{simulation_tasks()}}.}
+
+\item{manifest}{Data frame of the tasks to collect, as the \code{"manifest"}
+attribute of \code{\link[=simulation_tasks]{simulation_tasks()}}. Defaults to \code{manifest.csv} in \code{out_dir}.}
 }
 \value{
-A list of three data frames, \code{estimates}, \code{hyper} and \code{runs} (one
-row per task, including those that were skipped, failed or timed out).
+A list of data frames. \code{runs} has one row per task of the manifest
+with its \code{class} (\code{"fitted"}, \code{"budget_stop"}, \code{"partial"}, \code{"gate_skip"},
+\code{"no_fit"}, \code{"error"}, \code{"timeout"}, \code{"corrupt"}, \code{"incompatible"} or
+\code{"missing"}). \code{estimates} and \code{hyper} hold the scored fits, with \code{class}
+and \code{converged}. \code{extra} lists result files outside the manifest.
 }
 \description{
-Collect the stored results of the simulation study
+Reads the results listed in the manifest of the folder and classes each one
+with the classifier that scheduling uses. Results of another design, files
+outside the manifest and unreadable files are reported and left out.
 }

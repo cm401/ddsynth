@@ -20,11 +20,11 @@ test_that("group counts per pathogen are as expected", {
   n_i <- vapply(groups, function(g) sum(g == "I"), integer(1))
   n_s <- vapply(groups, function(g) sum(g == "S"), integer(1))
   expect_equal(n_i, c(CCHF = 2L, CCHF_extended = 5L, Cholera = 9L, COVID_19 = 16L,
-                      Dengue = 15L, EVD = 2L, flu = 8L, Lassa = 5L, Measles = 5L,
+                      Dengue = 15L, EVD = 2L, flu = 8L, Lassa = 6L, Measles = 5L,
                       MERS = 4L, Mpox = 5L, MVD = 0L, Nipah = 5L, RVF = 1L,
                       SARS = 6L, Smallpox = 7L, typhoid = 15L, YFV = 3L, Zika = 1L))
   expect_equal(n_s, c(CCHF = 4L, CCHF_extended = 10L, Cholera = 6L, COVID_19 = 52L,
-                      Dengue = 0L, EVD = 11L, flu = 8L, Lassa = 1L, Measles = 9L,
+                      Dengue = 0L, EVD = 11L, flu = 8L, Lassa = 0L, Measles = 9L,
                       MERS = 4L, Mpox = 14L, MVD = 2L, Nipah = 4L, RVF = 1L,
                       SARS = 11L, Smallpox = 0L, typhoid = 5L, YFV = 0L, Zika = 1L))
 })
@@ -40,7 +40,7 @@ test_that("groups follow the summary type except for the five group ranges", {
     if (length(ranges)) group_ranges <- c(group_ranges, paste(p, ranges))
   }
   expect_setequal(group_ranges, c("Cholera d8", "Cholera d9", "Cholera d12",
-                                  "Measles d12", "flu d14", "Lassa d6"))
+                                  "Measles d12", "flu d14"))
 })
 
 test_that("group ranges keep their group when re-encoded as min and max", {

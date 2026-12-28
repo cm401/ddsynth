@@ -200,6 +200,7 @@ datasets_Lassa <- list(           # Lassa Fever
     freq_lower = c(11),
     freq_upper = c(13),
     freq_count = c( 6),
+    format_group = "I",   # six people with one shared window, not a reported range
     country = "Guinea",
     source = "Annibaldis (2026), doi: 10.1093/infdis/jiag229"
   )
@@ -214,12 +215,12 @@ datasets_Lassa <- list(           # Lassa Fever
 
 datasets_SARS <- list(            # Severe Acute Respiratory Syndrome (SARS-CoV-1)
   d1  = list(mean   =  5.9, sd  =  3.5,             n = 96,  subgroup = "China", country = "China", source = "Wu (2003)"),
-  # d2 (Virlogeux 2015) removed: mean and SD of a fitted lognormal, not of the sample
+  # d2 (Virlogeux 2015) is removed, its mean and SD are those of a fitted lognormal, not of the sample
   d3  = list(median =  4.0, min =  2.0, max = 10.0, n =  42, subgroup = "Canada", country = "Canada", source = "Varia (2003)"),
-  # d4 (Wong 2004 summary) removed: the same 11 students are d21
+  # d4 (Wong 2004 summary) is removed, the same 11 students are d21
   d5  = list(median =  5.0, min =  1.0, max = 15.0, n =   7, subgroup = "Canada", country = "Canada", source = "Scales (2003), doi: 10.3201/eid0910.030525"),
-  # d6 (Meltzer 2004 summary) removed: the same 19 people are d17
-  # d7 (McBryde 2006) removed: mean is a Bayesian estimate, not a sample mean
+  # d6 (Meltzer 2004 summary) is removed, the same 19 people are d17
+  # d7 (McBryde 2006) is removed, its mean is a Bayesian estimate, not a sample mean
   # d8 (Liu 2016) moved to datasets_sensitivity$SARS
   d9  = list(median =  6.0, min =  2.0, max = 16.0, n = 138, subgroup = "Hong Kong", country = "Hong Kong", source = "Lee (2003), doi: 10.1056/NEJMoa030685"),
   d10 = list(median =  4.0, min =  2.0, max =  8.0, n =   7, subgroup = "Singapore", country = "Singapore", source = "Hsu (2003), doi: 10.3201/eid0906.030264"),
@@ -291,12 +292,12 @@ datasets_SARS <- list(            # Severe Acute Respiratory Syndrome (SARS-CoV-
 
 datasets_MERS <- list(            # Middle East Respiratory Syndrome (MERS-CoV)
   d1  = list(median = 7.00, Q1  = 5.0, Q3  = 10.0, n =  73, subgroup = 'Republic of Korea', country = 'Republic of Korea', source = "Cho (2016), doi: 10.1016/S0140-6736(16)30623-7"),
-  # d2, d3: 23 of the 25 cases have a known incubation period (Table 2). The
+  # For d2 and d3, 23 of the 25 cases have a known incubation period (Table 2). The
   # paper does not give the split, so one case is taken off each hospital.
   d2  = list(median = 8.00, Q1  = 6.5, Q3  = 10.5, n =  13, subgroup = 'Republic of Korea', country = 'Republic of Korea', source = "Nam (2017), doi: 10.1016/j.ijid.2017.02.008"),
   d3  = list(median = 4.00, Q1  = 3.0, Q3  =  8.0, n =  10, subgroup = 'Republic of Korea', country = 'Republic of Korea', source = "Nam (2017), doi: 10.1016/j.ijid.2017.02.008"),
   d4  = list(mean   = 6.27, sd  = 4.35,            n =  18, subgroup = 'Saudi Arabia', country = 'Saudi Arabia',      source = "Al-Jasser (2019), doi: 10.1016/j.jiph.2018.09.008"), 
-  # d5, d6, d7 (Kim 2015, Kim 2016, Park 2015) removed: their patients are in the national line list d11
+  # d5, d6, d7 (Kim 2015, Kim 2016, Park 2015) are removed, their patients are in the national line list d11
   # d8, d9 (Liu 2016) moved to datasets_sensitivity$MERS
   d10 = list(      # Saudi Arabia
     freq_lower = c( 1, 1, 1, 1,  1, 2, 3, 4, 5, 6, 7, 8,  8, 9, 11, 14 ),
@@ -803,7 +804,7 @@ datasets_COVID_19 <- list(
   d4  = list( mean = 8.23,   sd = 3.58,              n = 22,   source = "Song (2020), doi: 10.1016/j.jinf.2020.04.018",                   country = "China",       subgroup = "Wildtype" ),
   d5  = list( median = 3,    min = 0,    max = 15,    n = 10,   source = "Ki (2020), doi: 10.4178/epih.e2020007",                         country = "South Korea", subgroup = "Wildtype" ),  # min encoded as 0: integer-day same-day onset recorded as 0
   d6  = list( median = 8.5,  min = 1,    max = 24,    n = 28,   source = "Mao (2020), doi: 10.1186/s12889-020-09606-4",                   country = "China",       subgroup = "Wildtype" ),
-  # d7 to d9: the limits are interquartile ranges (abstract and results table)
+  # In d7 to d9 the limits are interquartile ranges (abstract and results table)
   d7  = list( median = 7,    Q1  = 2,    Q3  = 12,    n = 8,    source = "Zhang (2020), doi: 10.1186/s12879-020-05570-x",                 country = "China",       subgroup = "Wildtype" ),
   d8  = list( median = 8,    Q1  = 4,    Q3  = 13,    n = 23,   source = "Zhang (2020), doi: 10.1186/s12879-020-05570-x",                 country = "China",       subgroup = "Wildtype" ),
   d9  = list( median = 10,   Q1  = 7,    Q3  = 15,    n = 46,   source = "Zhang (2020), doi: 10.1186/s12879-020-05570-x",                 country = "China",       subgroup = "Wildtype" ),
@@ -1048,7 +1049,7 @@ datasets_COVID_19 <- list(
     subgroup = "Wildtype",
     source = "Jiang (2021), doi: 10.1007/s11783-021-1386-6"
   ),
-  # d61 to d65: Nanjing outbreaks, cases with a single exposure, n from Figure 2
+  # d61 to d65 are the Nanjing outbreaks, cases with a single exposure, n from Figure 2
   d61 = list( median = 6,    min = 2,   max = 12,    n = 18,   source = "Ma (2024), doi: 10.3389/fpubh.2024.1358577",                     country = "China",       subgroup = "Wildtype" ),
   d62 = list( median = 5,    min = 2,   max = 10,    n = 40,   source = "Ma (2024), doi: 10.3389/fpubh.2024.1358577",                     country = "China",       subgroup = "Delta" ),
   d63 = list( median = 3,    min = 2,   max = 6,     n = 15,   source = "Ma (2024), doi: 10.3389/fpubh.2024.1358577",                     country = "China",       subgroup = "Omicron" ),

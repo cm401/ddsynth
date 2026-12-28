@@ -3460,16 +3460,21 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
 }
 
 # Can a stored fit (or skip marker) be reused for these datasets and prior
-# overrides? Failed fits are only reusable when `retry_failed` is FALSE.
+# overrides? Failed fits are only reusable when `retry_failed` is FALSE. A
+# forced skip holds only while it is still forced, and overrides a stored fit.
+# Skips decided by a gate are never reused, the gate is cheap to run again.
 .result_is_current <- function(result, datasets, retry_failed = TRUE, model_md5 = NULL,
-                               custom_priors = NULL) {
+                               custom_priors = NULL, force_skip = FALSE) {
   if (is.null(result)) return(FALSE)
-  if (!is.null(model_md5) && !isTRUE(result$skipped) &&
-      !isTRUE(result$model_md5 %in% model_md5)) return(FALSE)
+  if (force_skip || isTRUE(result$skipped)) {
+    return(force_skip && isTRUE(result$skipped) && identical(result$reason, "force_skip") &&
+             identical(result$datasets, datasets))
+  }
+  if (!is.null(model_md5) && !isTRUE(result$model_md5 %in% model_md5)) return(FALSE)
   if (!is.null(result$error)) {
     return(!retry_failed && (is.null(result$datasets) || identical(result$datasets, datasets)))
   }
-  if (is.null(result$fit) && !isTRUE(result$skipped)) return(FALSE)
+  if (is.null(result$fit)) return(FALSE)
   if (isTRUE(result$timed_out) && retry_failed) return(FALSE)
   if (!is.null(result$fit)) {
     for (p in names(custom_priors)) {
@@ -3535,7 +3540,7 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
 
 # Raise this whenever a rule in pre_inference_checks() changes, so that results
 # cached under the old rule are not reused.
-.CHECKS_VERSION <- 3L
+.CHECKS_VERSION <- 4L
 
 # Do cached pre_inference_checks() results belong to these input datasets?
 # Results without a mom_consistency table come from a check that failed. With

@@ -36,7 +36,7 @@ test_that("stored results and checks can be tied to the Stan model version", {
   expect_true(.result_is_current(ok, ds, model_md5 = c("new", "other")))
   expect_false(.result_is_current(ok, ds, model_md5 = "newer"))
   expect_false(.result_is_current(list(fit = 1, datasets = ds), ds, model_md5 = "new"))
-  expect_true(.result_is_current(list(skipped = TRUE, datasets = ds), ds, model_md5 = "new"))
+  expect_false(.result_is_current(list(skipped = TRUE, datasets = ds), ds, model_md5 = "new"))
   chk <- list(mom_consistency = data.frame(dataset = c("a", "b")), datasets = ds)
   expect_false(.checks_are_current(chk, ds, model_md5 = "new"))
   now <- c(chk, model_md5 = "new", checks_version = .CHECKS_VERSION)
@@ -174,6 +174,22 @@ test_that("a stored fit is not reused when a prior override has changed", {
   expect_false(.result_is_current(ok, ds, custom_priors = list(tau_half_normal_scale = 0.3)))
   expect_false(.result_is_current(list(fit = 1, datasets = ds), ds,
                                   custom_priors = list(tau_half_normal_scale = 0.5)))
-  expect_true(.result_is_current(list(skipped = TRUE, datasets = ds), ds,
+})
+
+test_that("a skip marker is current only while its family is on the forced list", {
+  ds <- list(a = list(n = 5))
+  forced <- list(skipped = TRUE, reason = "force_skip", datasets = ds)
+  gate <- list(skipped = TRUE, reason = "identifiability_heuristic", datasets = ds)
+  fitted <- list(fit = 1, datasets = ds)
+  expect_true(.result_is_current(forced, ds, force_skip = TRUE))
+  expect_true(.result_is_current(forced, ds, force_skip = TRUE, model_md5 = "new",
                                  custom_priors = list(tau_half_normal_scale = 0.5)))
+  # taken off the list, the family is fitted again
+  expect_false(.result_is_current(forced, ds))
+  # put on the list, a stored fit or gate skip gives way to the marker
+  expect_false(.result_is_current(fitted, ds, force_skip = TRUE))
+  expect_false(.result_is_current(gate, ds, force_skip = TRUE))
+  # a gate skip is decided again on every run
+  expect_false(.result_is_current(gate, ds))
+  expect_false(.result_is_current(forced, list(a = list(n = 6)), force_skip = TRUE))
 })

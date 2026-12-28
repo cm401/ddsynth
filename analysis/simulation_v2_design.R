@@ -14,9 +14,30 @@ SIM_FAMILIES <- list(
   GG = list(dist = "gengamma",  phi0 = 0.17, omega = 0.3, kappa = 0.74)
 )
 
+# The design pool is read from two files, so that a change of the corpus does
+# not change the simulated studies. sim_freeze_pool() rewrites them from the
+# current corpus and starts a new design, which needs a new output folder.
+SIM_POOL_FILE   <- "analysis/simulation_v2_pool.csv"
+SIM_WIDTHS_FILE <- "analysis/simulation_v2_widths.csv"
+
+sim_freeze_pool <- function() {
+  cp <- simulation_design_pool()
+  utils::write.csv(cp$pool, SIM_POOL_FILE, row.names = FALSE)
+  utils::write.csv(data.frame(width = unname(cp$widths)), SIM_WIDTHS_FILE, row.names = FALSE)
+  invisible(cp)
+}
+
+sim_frozen_pool <- function() {
+  if (!all(file.exists(c(SIM_POOL_FILE, SIM_WIDTHS_FILE)))) {
+    stop("No frozen design pool, run sim_freeze_pool() first.", call. = FALSE)
+  }
+  list(pool = utils::read.csv(SIM_POOL_FILE, stringsAsFactors = FALSE),
+       widths = utils::read.csv(SIM_WIDTHS_FILE)$width)
+}
+
 # One entry per group of cells that share methods and replicate count.
 sim_core_design <- function() {
-  cp <- simulation_design_pool()
+  cp <- sim_frozen_pool()
   pool <- cp$pool
   widths <- round(cp$widths)
   cell <- function(fam, name, ..., pool. = pool) {
@@ -115,15 +136,19 @@ sim_core_design <- function() {
 }
 
 # Tasks of the design, with at most `max_R` replicates per cell.
-sim_core_tasks <- function(design, models, out_dir, max_R = Inf, timeout_secs = 45 * 60) {
-  tasks <- list()
+sim_core_tasks <- function(design, models, out_dir, max_R = Inf, timeout_secs = 45 * 60,
+                           retry_errors = FALSE) {
+  tasks <- list(); manifest <- NULL
   for (e in design) {
     new <- simulation_tasks(e$cells, seq_len(min(e$R, max_R)), e$methods, models, out_dir,
-                            timeout_secs = timeout_secs)
+                            timeout_secs = timeout_secs, retry_errors = retry_errors)
+    manifest <- rbind(manifest, attr(new, "manifest"))
     tasks <- c(tasks, lapply(new, function(t) { t$block <- e$block; t }))
   }
   # one cell and method can sit in two blocks (base cells), so keep the first
-  tasks[!duplicated(vapply(tasks, `[[`, character(1), "label"))]
+  tasks <- tasks[!duplicated(vapply(tasks, `[[`, character(1), "label"))]
+  attr(tasks, "manifest") <- manifest[!duplicated(manifest$label), ]
+  tasks
 }
 
 # Number of fits per block, family and method, for budgeting.
