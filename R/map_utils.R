@@ -101,8 +101,8 @@
 # --- Internal helpers --------------------------------------------------------
 
 .extract_n <- function(entry) {
-  if (!is.null(entry$n)) {
-    val <- suppressWarnings(as.numeric(entry$n))
+  if (!is.null(entry[["n"]])) {
+    val <- suppressWarnings(as.numeric(entry[["n"]]))
     if (!is.na(val)) return(val)
   }
   if (!is.null(entry$freq_count)) return(sum(entry$freq_count))

@@ -615,7 +615,7 @@ generate_results_table_split <- function(
 
 #' @noRd
 .derive_n <- function(d) {
-  if (!is.null(d$n) && length(d$n) == 1L && is.finite(d$n)) return(as.integer(d$n))
+  if (!is.null(d[["n"]]) && length(d[["n"]]) == 1L && is.finite(d[["n"]])) return(as.integer(d[["n"]]))
   if (!is.null(d$freq_count)) return(as.integer(sum(d$freq_count)))
   NA_integer_
 }

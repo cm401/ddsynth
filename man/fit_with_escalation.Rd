@@ -12,7 +12,8 @@ fit_with_escalation(
   init = NULL,
   verbose = TRUE,
   time_budget_secs = Inf,
-  on_tier = NULL
+  on_tier = NULL,
+  first_tier = NULL
 )
 }
 \arguments{
@@ -36,6 +37,9 @@ within this many seconds in total, judged from the time the last tier took.}
 
 \item{on_tier}{Optional \verb{function(best)}, called after each tier that did not
 converge with the best result so far, e.g. to save it.}
+
+\item{first_tier}{Optional tier tried before the standard three, a list with
+\code{label}, \code{chains}, \code{iter}, \code{warmup} and \code{control}.}
 }
 \value{
 A list: \code{fit} (the \code{stanfit} object from whichever tier

@@ -31,7 +31,7 @@ bsl_make_simulator_matrix <- function(dist, datasets, summaries_fun, summary_nam
     
     for (m in 1:M) {
       out_list <- lapply(datasets, function(d) {
-        n <- d$n
+        n <- d[["n"]]
         loc_d <- rnorm(1, mu0, tau)
         x <- bsl_simulate_dataset(dist, loc_d, phi, n)
         s <- summaries_fun(x)

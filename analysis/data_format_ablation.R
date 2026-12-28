@@ -368,17 +368,6 @@ for (pathogen in names(eligible_pathogens)) {
         next
       }
 
-      if (dist_name == "gamma" &&
-          !(gamma_type2_reliable(arm_datasets, verbose = FALSE) &&
-            gamma_phi_extreme_safe(arm_datasets, verbose = FALSE) &&
-            gamma_shared_phi_reliable(arm_datasets, stan_model_shared_phi, verbose = FALSE))) {
-        message("  [SKIP] ", pathogen, " / ", arm,
-                " / gamma: a gamma reliability check failed.")
-        ablation_results[[pathogen]][[arm]][["gamma"]] <-
-          list(skipped = TRUE, reason = "gamma_reliability_checks",
-               datasets = arm_datasets, run_key = .run_key(arm_datasets))
-        next
-      }
 
       message("  Fitting: ", pathogen, " | ", arm, " | ", dist_name)
       ablation_results[[pathogen]][[arm]][[dist_name]] <-

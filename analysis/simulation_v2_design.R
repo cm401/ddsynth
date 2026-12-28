@@ -1,0 +1,139 @@
+# Cells and methods of the core simulation design
+# (POINT2_SIMULATION_DESIGN.md sections 2.5, 8 and 12). Sourced by
+# analysis/run_simulation_v2.R.
+#
+# Blocks not defined here yet are A-corpus, C2, the covariate arms (COV, M6b,
+# M6c) and the paired compression experiment.
+
+SIM_FAMILIES <- list(
+  LN = list(dist = "lognormal", phi0 = 0.40, omega = 0.3),
+  WB = list(dist = "weibull",   phi0 = 2.9,  omega = 0.3),
+  GA = list(dist = "gamma",     phi0 = 5.0,  omega = 0),
+  BM = list(dist = "burr",      phi0 = 5.0,  omega = 0.3, kappa = 2.2),
+  BH = list(dist = "burr",      phi0 = 2.5,  omega = 0.3, kappa = 1.4),
+  GG = list(dist = "gengamma",  phi0 = 0.17, omega = 0.3, kappa = 0.74)
+)
+
+# One entry per group of cells that share methods and replicate count.
+sim_core_design <- function() {
+  cp <- simulation_design_pool()
+  pool <- cp$pool
+  widths <- round(cp$widths)
+  cell <- function(fam, name, ..., pool. = pool) {
+    args <- utils::modifyList(SIM_FAMILIES[[fam]], list(...))
+    do.call(simulation_cell, c(args, list(pool = pool., widths = widths, name = paste0(name, "_", fam))))
+  }
+  cells <- function(fams, name, ...) lapply(fams, cell, name = name, ...)
+  entry <- function(block, cells, methods, R) list(block = block, cells = cells, methods = methods, R = R)
+
+  PROD   <- simulation_method("PROD")
+  FILT   <- simulation_method("FILT", filter = TRUE)
+  HIER   <- simulation_method("HIER", model = "hier")
+  SHARED <- simulation_method("SHARED", model = "shared")
+  ORIG   <- simulation_method("ORIG", model = "orig")
+  HN     <- simulation_method("HN", custom_priors = list(tau_half_normal_scale = 0.5))
+  fam_method <- function(f) simulation_method(paste0("FAM-", f), family = SIM_FAMILIES[[f]]$dist)
+
+  pool_S   <- pool[pool$type <= 3L, ]
+  pool_I   <- pool[pool$type >= 4L, ]
+  # mean and SD designs repeated until they are about half of the pool
+  pool_msd <- rbind(pool, pool[rep(which(pool$type == 3L), 4L), ])
+  short <- log(1.5)
+  all_fams <- names(SIM_FAMILIES)
+
+  out <- list()
+  add <- function(...) out[[length(out) + 1L]] <<- entry(...)
+
+  # A-D, number of studies. Gamma only at D = 5 and 11. The generalised gamma
+  # gate rarely passes above 5 studies, so GG has no D = 25 cell, and at
+  # D = 11 PROD records the gate rate and GG-NOGATE fits with the gate off.
+  for (D in c(1L, 3L, 5L, 25L)) {
+    fams <- setdiff(all_fams, c(if (D != 5L) "GA", if (D == 25L) "GG"))
+    add("A-D", cells(fams, paste0("D", D), D = D), list(PROD), 100L)
+  }
+  base <- cells(all_fams, "D11")
+  is_gg <- vapply(base, function(cl) cl$dist == "gengamma", logical(1))
+  add("A-D", base[!is_gg], list(PROD, FILT), 200L)
+  add("A-D", base[is_gg], list(PROD), 200L)
+  add("GG", base[is_gg], list(simulation_method("GG-NOGATE", gg_gate = FALSE)), 50L)
+
+  # M1, each family fitted to every family's base cell. GG as fitted family
+  # is the PROD fit of the GG cell only.
+  for (f in c("LN", "WB", "BM")) {
+    add("M1", Filter(function(cl) cl$dist != SIM_FAMILIES[[f]]$dist, base), list(fam_method(f)), 100L)
+  }
+  add("M1", Filter(function(cl) cl$dist != "gamma", base), list(fam_method("GA")), 50L)
+
+  # A-tau and the half-normal prior arm (tau = 0.45 is the base cell)
+  add("A-tau", cells(c("LN", "BH"), "tau080", tau = 0.80), list(PROD), 100L)
+  add("A-tau", c(cells(c("LN", "BH"), "tau010", tau = 0.10), cells(c("LN", "BH"), "tau025", tau = 0.25)),
+      list(PROD, HN), 200L)
+  add("HN", base[c(1L, 5L)], list(HN), 200L)
+
+  # A-fmt and A-short. The C1 cells among them get ORIG, SHARED and HIER.
+  c1 <- list(HIER, SHARED, ORIG)
+  add("A-fmt", c(cells(c("LN", "BM", "BH"), "Sonly", pool. = pool_S),
+                 cells(c("LN", "BM", "BH"), "Ionly", pool. = pool_I)), list(PROD), 100L)
+  add("C1", cells(c("LN", "BM", "BH"), "msd", pool. = pool_msd), c(list(PROD), c1), 200L)
+  add("C1", cells("LN", "short", mu0 = short), c(list(PROD), c1), 200L)
+  add("A-short", cells("WB", "short", mu0 = short), list(PROD), 100L)
+  add("C1", base[c(1L, 5L)], c1, 200L)
+
+  # M2, within-study mixture
+  for (w in c(0.2, 0.4)) for (sh in c(0.3, 1)) {
+    add("M2", cells(c("LN", "BH"), sprintf("mix%02d-%03d", 100 * w, 100 * sh),
+                    mix_weight = w, mix_shift = 0.7, mix_share = sh), list(PROD, FILT), 100L)
+  }
+
+  # M3, study-specific dispersion (omega = 0.3 for LN, WB and BM is the base
+  # cell). Gamma at one level.
+  for (om in c(0, 0.6)) {
+    add("M3", cells(c("LN", "WB", "BM"), sprintf("om%02d", 10 * om), omega = om), list(HIER, SHARED), 100L)
+  }
+  add("M3", base[c(2L, 4L)], list(HIER, SHARED), 100L)
+  add("M3", cells("GA", "om03", omega = 0.3), list(HIER, SHARED), 100L)
+
+  # M4, week heaping and exposure windows
+  add("M4", c(cells(c("LN", "BH"), "heap", heap_prob = 0.5),
+              cells(c("LN", "BH"), "win3", window_days = 3),
+              cells(c("LN", "BH"), "win7", window_days = 7),
+              cells(c("LN", "BH"), "win1short", window_days = 1, mu0 = short)), list(PROD), 100L)
+
+  # M5, right truncation
+  for (sh in c(0.4, 1)) for (s in c(0.05, 0.15)) {
+    add("M5", cells(c("LN", "BH"), sprintf("trunc%03d-%02d", 100 * sh, 100 * s),
+                    trunc_share = sh, trunc_tail = s), list(PROD), 100L)
+  }
+
+  # M6a, bias in summary studies, fitted to all, I only and S only
+  for (b in c(0.15, 0.30)) {
+    add("M6a", cells(c("LN", "BH"), sprintf("bias%02d", 100 * b), bias_S = b),
+        list(simulation_method("F"), simulation_method("I", subset = "I"),
+             simulation_method("S", subset = "S")), 200L)
+  }
+  out
+}
+
+# Tasks of the design, with at most `max_R` replicates per cell.
+sim_core_tasks <- function(design, models, out_dir, max_R = Inf, timeout_secs = 45 * 60) {
+  tasks <- list()
+  for (e in design) {
+    new <- simulation_tasks(e$cells, seq_len(min(e$R, max_R)), e$methods, models, out_dir,
+                            timeout_secs = timeout_secs)
+    tasks <- c(tasks, lapply(new, function(t) { t$block <- e$block; t }))
+  }
+  # one cell and method can sit in two blocks (base cells), so keep the first
+  tasks[!duplicated(vapply(tasks, `[[`, character(1), "label"))]
+}
+
+# Number of fits per block, family and method, for budgeting.
+sim_core_counts <- function(design, max_R = Inf) {
+  rows <- do.call(rbind, lapply(design, function(e) {
+    R <- min(e$R, max_R)
+    expand.grid(block = e$block, cell = vapply(e$cells, `[[`, character(1), "name"),
+                method = vapply(e$methods, `[[`, character(1), "name"), R = R,
+                stringsAsFactors = FALSE)
+  }))
+  rows <- rows[order(-rows$R), ]
+  rows[!duplicated(rows[c("cell", "method")]), ]
+}

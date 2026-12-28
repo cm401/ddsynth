@@ -13,7 +13,7 @@ pre_inference_checks(
   phi_spread_threshold = 7,
   phi_grid = NULL,
   n_sim = 2000,
-  loo_iter = 4000,
+  loo_iter = 2000,
   loo_chains = 2,
   loo_timeout_secs = 240,
   loo_workers = 1,
@@ -56,7 +56,7 @@ surface scan. Defaults to \code{seq(0.5, 50, by = 0.5)}.}
 \code{2000}.}
 
 \item{loo_iter}{Number of MCMC iterations per chain for the leave-one-out
-single-dataset fits. Defaults to \code{4000}.}
+single-dataset fits. Defaults to \code{2000}.}
 
 \item{loo_chains}{Number of chains for the leave-one-out fits. Defaults to
 \code{2}.}

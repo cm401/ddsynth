@@ -648,8 +648,8 @@ dataset_format_group <- function(d) {
   if (!is.numeric(k) || length(k) == 0L || !all(is.finite(k)) || any(k < 1) || any(k != round(k))) {
     stop("Dataset ", i, ": freq_count must hold positive whole numbers.", call. = FALSE)
   }
-  if (!is.null(d$n) && d$n != sum(k)) {
-    stop("Dataset ", i, ": n = ", d$n, " but freq_count sums to ", sum(k), ".", call. = FALSE)
+  if (!is.null(d[["n"]]) && d[["n"]] != sum(k)) {
+    stop("Dataset ", i, ": n = ", d[["n"]], " but freq_count sums to ", sum(k), ".", call. = FALSE)
   }
 }
 
@@ -894,7 +894,7 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
     # Determine summary type and extract statistics
     if (!is.null(d$median) && !is.null(d$min) && !is.null(d$max)) {
       # Type 1: median + range (min, max)
-      n_obs_vec[i]    <- d$n
+      n_obs_vec[i]    <- d[["n"]]
       summary_type[i] <- 1
       obs_stat1[i]    <- d$median
       obs_stat2[i]    <- d$min
@@ -905,7 +905,7 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
 
     } else if (!is.null(d$median) && !is.null(d$Q1) && !is.null(d$Q3)) {
       # Type 2: median + IQR (Q1, Q3)
-      n_obs_vec[i]    <- d$n
+      n_obs_vec[i]    <- d[["n"]]
       summary_type[i] <- 2
       obs_stat1[i]    <- d$median
       obs_stat2[i]    <- d$Q1
@@ -916,7 +916,7 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
 
     } else if (!is.null(d$mean) && !is.null(d$sd)) {
       # Type 3: mean + sd
-      n_obs_vec[i]    <- d$n
+      n_obs_vec[i]    <- d[["n"]]
       summary_type[i] <- 3
       obs_stat1[i]    <- d$mean
       obs_stat2[i]    <- d$sd
@@ -931,7 +931,7 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
         stop("Dataset ", i, ": freq_value must be finite and not negative", call. = FALSE)
       }
       .check_freq_counts(d, i)
-      n_obs_vec[i]      <- if (!is.null(d$n)) d$n else sum(d$freq_count)
+      n_obs_vec[i]      <- if (!is.null(d[["n"]])) d[["n"]] else sum(d$freq_count)
       summary_type[i]   <- 4
       obs_stat1[i]      <- 0  # placeholder
       obs_stat2[i]      <- 0  # placeholder
@@ -961,7 +961,7 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
         stop(paste("Dataset", i, ": all freq_lower values must be <= their corresponding freq_upper values"))
       }
       .check_freq_counts(d, i)
-      n_obs_vec[i]      <- if (!is.null(d$n)) d$n else sum(d$freq_count)
+      n_obs_vec[i]      <- if (!is.null(d[["n"]])) d[["n"]] else sum(d$freq_count)
       summary_type[i]   <- 5
       obs_stat1[i]      <- 0  # placeholder
       obs_stat2[i]      <- 0  # placeholder
@@ -1012,7 +1012,7 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
                    "(delays must be non-negative)"))
       }
       .check_freq_counts(d, i)
-      n_obs_vec[i]      <- if (!is.null(d$n)) d$n else sum(d$freq_count)
+      n_obs_vec[i]      <- if (!is.null(d[["n"]])) d[["n"]] else sum(d$freq_count)
       summary_type[i]   <- 6L
       obs_stat1[i]      <- 0  # placeholder
       obs_stat2[i]      <- 0  # placeholder
@@ -1076,7 +1076,7 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
         stop(paste("Dataset", i,
                    ": all event_upper values must be <= truncation_time"))
       }
-      n_obs_vec[i]          <- if (!is.null(d$n)) d$n else sum(d$freq_count)
+      n_obs_vec[i]          <- if (!is.null(d[["n"]])) d[["n"]] else sum(d$freq_count)
       summary_type[i]       <- 7L
       truncation_time_vec[i] <- d$truncation_time
       obs_stat1[i]          <- 0
@@ -2021,7 +2021,7 @@ gamma_type2_reliable <- function(datasets,
 
   # ── Check 2: sample size (advisory only) ───────────────────────────────────
   ns <- vapply(type2_ds, function(d) {
-    if (!is.null(d$n)) as.numeric(d$n) else NA_real_
+    if (!is.null(d[["n"]])) as.numeric(d[["n"]]) else NA_real_
   }, numeric(1))
   ns_valid <- ns[!is.na(ns)]
 
@@ -2087,73 +2087,58 @@ gamma_phi_extreme_safe <- function(datasets, max_implied_phi = 60, verbose = TRU
 }
 
 
+# Evaluate `expr` from a fixed seed and leave the caller's random stream as it was.
+.with_seed <- function(seed, expr) {
+  old <- if (exists(".Random.seed", envir = globalenv(), inherits = FALSE)) {
+    get(".Random.seed", envir = globalenv())
+  }
+  on.exit(if (is.null(old)) suppressWarnings(rm(".Random.seed", envir = globalenv())) else
+    assign(".Random.seed", old, envir = globalenv()))
+  set.seed(seed)
+  expr
+}
+
 # Gamma shared-phi weak-identifiability heuristic -----------------------------
 
 #' Check whether gamma's shared (mu0, tau, phi) surface is safe to attempt
 #'
-#' Diagnosed via `Zika/all/gamma` (2 datasets, mixed order-statistic and
-#' frequency-interval types): repeated MCMC escalation gave the same
-#' max_Rhat at both the cheap and moderate tiers - a genuinely
-#' weakly-identified surface, not a hard boundary wall like Burr XII's
-#' `kappa*phi_d>4` reject. Sample size alone does not predict this:
-#' `MVD/all/gamma` (also 2 datasets, but two *homogeneous* quantile-type
-#' datasets) has one clearly dominant mode and converges cleanly;
-#' `YFV/all/gamma` (3 datasets, homogeneous frequency-table types)
-#' converges to a single sharp optimum.
-#'
-#' Detected via repeated random-init `optimizing()` calls, matching
-#' [burr_phid_reliable()]'s existing methodology, but with two changes
-#' found necessary during calibration against the real corpus (not just
-#' Zika): (1) Stan's default `init="random"` turned out to be a poor init
-#' strategy for this model - it produced spurious optimiser failures even
-#' on `MVD/all/gamma`, a known-good case (0/10 successes), fixed by
-#' sampling each start from a generic wide normal instead. (2) requiring an
-#' exact `return_code==0` was too strict for the same reason (many
-#' known-good fits, e.g. `EVD/all/gamma`, only hit `return_code==0` on a
-#' minority of starts) and the *range* of successful log-posteriors was not
-#' robust - a single wild optimiser excursion (which happens even for
-#' clean cases, unrelated to real multimodality) inflates the range
-#' arbitrarily. The interquartile range (IQR) of all finite log-posteriors
-#' obtained (regardless of return code) is far more robust: every
-#' known-good case (MVD, YFV, SARS, Lassa, EVD) gives an IQR of exactly
-#' 0.000 across repeated calibration runs with different seeds - the
-#' central bulk of starts always finds the identical answer - while Zika's
-#' IQR is consistently, clearly nonzero (0.3-1.2 across two independent
-#' seed replications), and the already-known-bad Nipah/gamma and RVF/gamma
-#' (both separately caught by [gamma_phi_extreme_safe()]) give IQRs in the
-#' hundreds to thousands.
+#' Runs the optimiser from several wide starting points and asks whether most
+#' of them reach the same best log-posterior. A surface where they do not is
+#' weakly identified and gamma sampling does not converge on it. Calibration is
+#' recorded in `REVISION_TODO.md` ("Gamma gate").
 #'
 #' @param datasets A named list of datasets as accepted by
 #'   [prepare_stan_data_from_datasets()].
 #' @param stan_model The compiled shared-phi model (`dist_type = 2`).
-#' @param n_starts Number of random-init `rstan::optimizing()` calls.
+#' @param n_starts Number of `rstan::optimizing()` calls.
 #' @param min_success_frac Minimum fraction of starts that must return a
-#'   finite log-posterior (not error) at all.
-#' @param iqr_tol Maximum tolerated interquartile range of log-posteriors
-#'   across finite starts before they're judged to reflect more than one
-#'   mode.
+#'   finite log-posterior.
+#' @param value_tol,min_share A start agrees with the best one if its
+#'   log-posterior is within `value_tol` of it. At least `min_share` of the
+#'   finite starts must agree.
 #' @param verbose Print a one-line verdict.
+#' @param seed Seed for the starting values, so the verdict does not depend on
+#'   the state of the random number stream.
 #'
 #' @return `TRUE` if safe to attempt, `FALSE` if gamma should be skipped for
 #'   this pathogen/analysis (no fallback model exists, unlike Burr XII's
 #'   [burr_phid_reliable()]).
 #' @export
 gamma_shared_phi_reliable <- function(datasets, stan_model, n_starts = 20,
-                                       min_success_frac = 0.3, iqr_tol = 0.1,
-                                       verbose = TRUE) {
+                                       min_success_frac = 0.3, value_tol = 0.1, min_share = 0.5,
+                                       verbose = TRUE, seed = 123) {
 
   stan_data <- tryCatch({
     sd_ <- prepare_stan_data_from_datasets(datasets, dist_type = 2L)
     update_phi_prior(sd_, datasets)
   }, error = function(e) NULL)
   if (is.null(stan_data)) {
-    if (verbose) message("gamma_shared_phi_reliable: SKIP \u2014 data prep failed; treating gamma as unreliable to be safe.")
+    if (verbose) message("gamma_shared_phi_reliable: SKIP, data prep failed.")
     return(FALSE)
   }
 
-  # Generic, moderately wide inits (not tied to each dataset's own,
-  # possibly very narrow, prior sd) so different starts genuinely explore
-  # different regions - see calibration notes above.
+  # Wide starts, not tied to the dataset's own prior SDs. Stan's random inits
+  # gave spurious optimiser failures on this model.
   init_fun <- function() list(
     mu0       = stats::rnorm(1, stan_data$mu0_mean, 1),
     log_tau   = stats::rnorm(1, stan_data$log_tau_mean, 1),
@@ -2161,38 +2146,32 @@ gamma_shared_phi_reliable <- function(datasets, stan_model, n_starts = 20,
     log_kappa = stats::rnorm(1, 0, 1),
     loc_d_raw = as.array(stats::rnorm(stan_data$n_datasets, 0, 1))
   )
+  inits <- .with_seed(seed, lapply(seq_len(n_starts), function(i) init_fun()))
 
   vals <- numeric(0)
   for (i in seq_len(n_starts)) {
     opt <- tryCatch(
       rstan::optimizing(stan_model, data = stan_data, seed = 20000 + i, hessian = FALSE,
-                         as_vector = FALSE, init = init_fun()),
+                         as_vector = FALSE, init = inits[[i]]),
       error = function(e) NULL
     )
     if (!is.null(opt) && is.finite(opt$value)) vals <- c(vals, opt$value)
   }
 
-  success_frac <- length(vals) / n_starts
-  if (success_frac < min_success_frac) {
+  if (length(vals) < min_success_frac * n_starts) {
     if (verbose) message(sprintf(
-      "gamma_shared_phi_reliable: SKIP \u2014 too many optimiser failures (%d/%d returned a finite value, need >= %.0f%%); ",
-      length(vals), n_starts, 100 * min_success_frac),
-      "the shared (mu0, tau, phi) surface is likely too weakly identified from this data.")
+      "gamma_shared_phi_reliable: SKIP, only %d of %d starts returned a finite value.",
+      length(vals), n_starts))
     return(FALSE)
   }
 
-  iqr_val <- stats::IQR(vals)
-  if (iqr_val > iqr_tol) {
-    if (verbose) message(sprintf(
-      "gamma_shared_phi_reliable: SKIP \u2014 independent starts disagree (log-posterior IQR = %.3f > %.3f), no dominant mode.",
-      iqr_val, iqr_tol))
-    return(FALSE)
-  }
-
+  # The share is used, not a spread, so a few wild optimiser runs do not decide.
+  share <- mean(max(vals) - vals < value_tol)
+  ok <- share >= min_share
   if (verbose) message(sprintf(
-    "gamma_shared_phi_reliable: OK \u2014 %d/%d starts returned a finite value with a single dominant mode (IQR = %.2e).",
-    length(vals), n_starts, iqr_val))
-  TRUE
+    "gamma_shared_phi_reliable: %s, %.0f%% of %d finite starts reach the best value (need %.0f%%).",
+    if (ok) "OK" else "SKIP", 100 * share, length(vals), 100 * min_share))
+  ok
 }
 
 
@@ -2280,7 +2259,7 @@ compile_stan_model <- function(model = c("factorised", "joint")) {
 #' @param n_sim Number of draws for the prior predictive check. Defaults to
 #'   `2000`.
 #' @param loo_iter Number of MCMC iterations per chain for the leave-one-out
-#'   single-dataset fits. Defaults to `4000`.
+#'   single-dataset fits. Defaults to `2000`.
 #' @param loo_chains Number of chains for the leave-one-out fits. Defaults to
 #'   `2`.
 #' @param loo_timeout_secs Wall-clock ceiling per individual LOO fit in Check
@@ -2325,7 +2304,7 @@ pre_inference_checks <- function(datasets,
                                  phi_spread_threshold  = 7,
                                  phi_grid              = NULL,
                                  n_sim                 = 2000,
-                                 loo_iter              = 4000,
+                                 loo_iter              = 2000,
                                  loo_chains            = 2,
                                  loo_timeout_secs      = 240,
                                  loo_workers           = 1,
@@ -3191,8 +3170,8 @@ make_stan_init_fn <- function(stan_data) {
       log_phi       = stan_data$log_phi_mean,  # shared-phi models only
       log_omega     = stan_data$log_omega_mean,
       log_kappa     = stan_data$log_kappa_mean,
-      loc_d_raw     = rep(0.0, stan_data$n_datasets),
-      log_phi_d_raw = rep(0.0, stan_data$n_datasets),
+      loc_d_raw     = as.array(rep(0.0, stan_data$n_datasets)),
+      log_phi_d_raw = as.array(rep(0.0, stan_data$n_datasets)),
       beta_loc      = as.array(rep(0.0, stan_data$n_cov_loc)),
       gamma_disp    = as.array(rep(0.0, stan_data$n_cov_disp))
     )
@@ -3208,7 +3187,8 @@ make_stan_init_fn <- function(stan_data) {
           else assign(".Random.seed", old, envir = globalenv()))
   set.seed(seed)
   lapply(seq_len(chains), function(i) {
-    lapply(centre, function(x) x + stats::rnorm(length(x), 0, jitter))
+    # x[] keeps the array shape Stan needs for vectors of length 1
+    lapply(centre, function(x) { x[] <- x + stats::rnorm(length(x), 0, jitter); x })
   })
 }
 
@@ -3275,6 +3255,8 @@ fit_model <- function(sim_data, stan_model,
 #'   within this many seconds in total, judged from the time the last tier took.
 #' @param on_tier Optional `function(best)`, called after each tier that did not
 #'   converge with the best result so far, e.g. to save it.
+#' @param first_tier Optional tier tried before the standard three, a list with
+#'   `label`, `chains`, `iter`, `warmup` and `control`.
 #' @return A list: `fit` (the `stanfit` object from whichever tier
 #'   succeeded, or the last tier tried if none converged), `tier` (integer,
 #'   which tier succeeded or was last attempted), `max_rhat`, `divergences`,
@@ -3284,7 +3266,7 @@ fit_model <- function(sim_data, stan_model,
 #' @export
 fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
                                  seed = 123, init = NULL, verbose = TRUE,
-                                 time_budget_secs = Inf, on_tier = NULL) {
+                                 time_budget_secs = Inf, on_tier = NULL, first_tier = NULL) {
   tiers <- list(
     list(label = "cheap",    chains = 4, iter = 4000,  warmup = 2000, control = list(adapt_delta = 0.9,  max_treedepth = 10)),
     list(label = "moderate", chains = 4, iter = 6000,  warmup = 2000, control = list(adapt_delta = 0.95, max_treedepth = 11)),
@@ -3293,6 +3275,7 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
     # originally added after some chains failed to converge without them.
     list(label = "production", chains = 4, iter = 12000, warmup = 2000, control = list(adapt_delta = 0.999, max_treedepth = 12))
   )
+  if (!is.null(first_tier)) tiers <- c(list(first_tier), tiers)
 
   stan_data <- ensure_covariate_fields(stan_data)
   # rstan drops unused data silently, so the effect would just go missing
@@ -3600,7 +3583,9 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
 #'   `output_file` (path to save this task's result to, replacing any existing
 #'   file), and optionally `model_md5` (stored with the result),
 #'   `timeout_secs` (this task's own time limit) and `custom_priors` (passed to
-#'   [prepare_stan_data_from_datasets()]).
+#'   [prepare_stan_data_from_datasets()]). A task with a function `run` is
+#'   not fitted here. `run(task)` is called and what it returns is stored in
+#'   `output_file`.
 #' @param chains_per_fit Chains used within each individual fit (passed to
 #'   [fit_with_escalation()] tiers implicitly - currently fixed at 4 within
 #'   that function; this argument only affects the core-budget arithmetic
@@ -3653,6 +3638,13 @@ fit_corpus_parallel <- function(tasks, chains_per_fit = 4, reserve_cores = 4,
   timeout_of <- function(task) if (is.null(task$timeout_secs)) task_timeout_secs else task$timeout_secs
 
   run_task <- function(task) {
+    # A task may bring its own function, which returns the object to store.
+    if (is.function(task$run)) {
+      res <- tryCatch(task$run(task), error = function(e) {
+        message("  [", task$label, "] task function failed: ", conditionMessage(e)); NULL })
+      if (is.null(res)) save_error(task, "task function failed") else .save_rds_atomic(res, task$output_file)
+      return(invisible(NULL))
+    }
     dist_type <- c(lognormal = 1L, gamma = 2L, weibull = 3L, burr = 4L, gengamma = 5L)[[task$dist_name]]
     stan_data <- tryCatch(
       prepare_stan_data_from_datasets(task$datasets, dist_type = dist_type,

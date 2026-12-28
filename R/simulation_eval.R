@@ -1,0 +1,356 @@
+# Simulation study, evaluation and runner (POINT2_SIMULATION_DESIGN.md
+# sections 5, 9 and 12).
+
+.SIM_LEVELS <- c(0.5, 0.8, 0.95)
+
+# First tier for simulated data, the setting the budget was measured at.
+.SIM_FIRST_TIER <- list(label = "sim", chains = 4, iter = 2000, warmup = 1000,
+                        control = list(adapt_delta = 0.9, max_treedepth = 10))
+
+# Seconds of a task's time limit kept back for scoring the fit.
+.SIM_SCORE_SECS <- 180
+
+# One row of point estimate and central intervals from per-draw values.
+.sim_summarise_draws <- function(x, levels = .SIM_LEVELS) {
+  out <- data.frame(estimate = stats::median(x, na.rm = TRUE), mean = mean(x, na.rm = TRUE))
+  for (lv in levels) {
+    q <- stats::quantile(x, c((1 - lv) / 2, (1 + lv) / 2), na.rm = TRUE, names = FALSE)
+    out[[paste0("lo", 100 * lv)]] <- q[1]
+    out[[paste0("hi", 100 * lv)]] <- q[2]
+  }
+  out
+}
+
+# Scores per-draw CDFs on grid x against true quantiles. Quantiles are the
+# crossings used for Table 1. Exceedance is 1 - CDF at each true quantile, so
+# its truth is 1 - p.
+.sim_score_cdf <- function(cdf_mat, x, truth, probs, levels = .SIM_LEVELS) {
+  quant <- lapply(seq_along(probs), function(j) {
+    draws <- .cdf_crossings(cdf_mat, x, probs[j])
+    cbind(data.frame(measure = "quantile", prob = probs[j], truth = truth[[j]]),
+          .sim_summarise_draws(draws, levels),
+          off_grid = mean(cdf_mat[, ncol(cdf_mat)] < probs[j], na.rm = TRUE))
+  })
+  exceed <- lapply(seq_along(probs), function(j) {
+    col <- match(truth[[j]], x)
+    if (is.na(col)) stop("each true quantile must be a point of the grid.", call. = FALSE)
+    cbind(data.frame(measure = "exceedance", prob = probs[j], truth = 1 - probs[j]),
+          .sim_summarise_draws(1 - cdf_mat[, col], levels), off_grid = 0)
+  })
+  do.call(rbind, c(quant, exceed))
+}
+
+# Posterior summaries of the hyperparameters, by exact name.
+.sim_hyper <- function(sims, has_kappa = TRUE) {
+  pars <- intersect(c("mu0", "tau", "phi", "phi0", "omega", if (has_kappa) "kappa"), names(sims))
+  do.call(rbind, lapply(pars, function(p) {
+    q <- stats::quantile(sims[[p]], c(0.025, 0.5, 0.975), names = FALSE)
+    data.frame(parameter = p, estimate = q[2], lo95 = q[1], hi95 = q[3])
+  }))
+}
+
+#' Score one fit against the truth of its simulation cell
+#'
+#' Computes the predictive quantiles and exceedance probabilities reported in
+#' Table 1, with 50, 80 and 95 percent intervals, for each prediction target
+#' that has a truth. Nothing from the fit is kept beyond these summaries.
+#'
+#' @param fit A `stanfit`.
+#' @param dist_name Fitted family, as in [production_fit_plan()].
+#' @param truth Named list of true quantiles, one numeric vector per target
+#'   (`"new_study"`, `"observed"`), each of the length of `probs`.
+#' @param probs Probabilities of the quantiles.
+#' @param n_draws,L Posterior draws and study-level draws per posterior draw,
+#'   as in [compute_predictive_cdf()].
+#' @param seed Seed for the predictive draws.
+#'
+#' @return A list with `estimates` (one row per target, measure and
+#'   probability), `hyper` (posterior summaries of the hyperparameters) and
+#'   `diagnostics` (one row).
+#' @export
+evaluate_fit <- function(fit, dist_name, truth, probs = c(0.5, 0.95, 0.99),
+                         n_draws = 4000L, L = 250L, seed = 1L) {
+  dist_name <- match.arg(dist_name, names(.SIM_DIST))
+  if (!is.list(truth) || is.null(names(truth)) ||
+      !all(names(truth) %in% c("new_study", "observed"))) {
+    stop("'truth' must be a list named by target, 'new_study' or 'observed'.", call. = FALSE)
+  }
+  if (any(lengths(truth) != length(probs))) {
+    stop("each element of 'truth' needs one value per probability.", call. = FALSE)
+  }
+
+  estimates <- do.call(rbind, lapply(names(truth), function(target) {
+    tq <- as.numeric(truth[[target]])
+    x <- sort(unique(c(.quantile_grid(2 * max(tq), 300L, 40L), tq)))
+    # the observed target has one study-level value per draw
+    cdf <- .with_seed(seed, compute_predictive_cdf(
+      fit, .DIST_CDF_NAME[[dist_name]], x_seq = x, n_draws = n_draws,
+      L = if (target == "observed") 1L else L, target = target))
+    cbind(target = target, .sim_score_cdf(cdf$cdf_mat, x, tq, probs))
+  }))
+  rownames(estimates) <- NULL
+
+  sims <- rstan::extract(fit)
+  s <- rstan::summary(fit)$summary
+  sp <- rstan::get_sampler_params(fit, inc_warmup = FALSE)
+  phi <- if (!is.null(sims[["phi0"]])) sims[["phi0"]] else sims[["phi"]]
+  diagnostics <- data.frame(
+    max_rhat = max(s[, "Rhat"], na.rm = TRUE),
+    min_ess = min(s[, "n_eff"], na.rm = TRUE),
+    divergences = sum(vapply(sp, function(z) sum(z[, "divergent__"]), numeric(1))),
+    draws = sum(vapply(sp, nrow, integer(1))),
+    # share of draws within 10 percent of the Burr XII moment barrier
+    near_barrier = if (dist_name == "burr") mean(sims[["kappa"]] * phi < 4.4) else NA_real_
+  )
+  list(estimates = estimates, hyper = .sim_hyper(sims, dist_name %in% c("burr", "gengamma")), diagnostics = diagnostics)
+}
+
+#' Fitting methods of the simulation study
+#'
+#' Describes how one method treats a replicate, for [simulation_tasks()].
+#'
+#' @param name Label of the method, used in file names and results.
+#' @param family Fitted family. `NULL` fits the family that generated the data.
+#' @param subset `"F"` fits all studies, `"I"` and `"S"` only those of that
+#'   format group ([dataset_format_group()]).
+#' @param filter Run [production_filter()] first, as the headline analysis.
+#' @param model `"plan"` follows [production_fit_plan()], `"hier"` and
+#'   `"shared"` force the dispersion model, `"orig"` fits the model of the
+#'   submitted paper ([compile_original_model()]).
+#' @param custom_priors Passed to [prepare_stan_data_from_datasets()].
+#' @param gg_gate `FALSE` fits the generalised gamma without its gate.
+#'
+#' @return A list of class `simulation_method`.
+#' @export
+simulation_method <- function(name = "PROD", family = NULL, subset = c("F", "I", "S"),
+                              filter = FALSE, model = c("plan", "hier", "shared", "orig"),
+                              custom_priors = list(), gg_gate = TRUE) {
+  if (!is.character(name) || length(name) != 1L || !grepl("^[A-Za-z0-9+-]+$", name)) {
+    stop("'name' must be one word of letters, digits, '+' or '-'.", call. = FALSE)
+  }
+  if (!is.null(family)) family <- match.arg(family, names(.SIM_DIST))
+  structure(list(name = name, family = family, subset = match.arg(subset), filter = isTRUE(filter),
+                 model = match.arg(model), custom_priors = custom_priors,
+                 gg_gate = isTRUE(gg_gate)),
+            class = "simulation_method")
+}
+
+#' Compile the model of the submitted paper
+#'
+#' The Stan file of the `main` branch at the time of submission, kept unchanged
+#' in `inst/stan/original`. Used only as the ORIG arm of the simulation study.
+#'
+#' @return A compiled `stanmodel` object.
+#' @export
+compile_original_model <- function() {
+  stan_file <- system.file("stan", "original", "hierarchical_data_synthesis_summary_stats_main.stan",
+                           package = "ddsynth")
+  if (!nzchar(stan_file)) stop("The original Stan model file was not found.", call. = FALSE)
+  rstan::stan_model(stan_file)
+}
+
+# Data for the original model, which cannot take a value or bound of zero.
+# Zeros are moved to 0.1 days, as the submitted analysis coded same-day onset.
+.orig_stan_data <- function(stan_data, zero = 0.1) {
+  os <- stan_data$summary_type %in% 1:2
+  for (f in c("obs_stat1", "obs_stat2", "obs_stat3")) stan_data[[f]][os & stan_data[[f]] == 0] <- zero
+  if (stan_data$n_freq_total > 0) {
+    type <- rep(stan_data$summary_type, stan_data$freq_len)
+    stan_data$freq_value[type == 4 & stan_data$freq_value == 0] <- zero
+    # a zero lower bound gives the Burr XII CDF a NaN gradient in that model
+    stan_data$freq_upper[type == 5 & stan_data$freq_upper == 0] <- zero
+    stan_data$freq_lower[type == 5 & stan_data$freq_lower == 0] <- zero
+  }
+  stan_data
+}
+
+# Result of a task that ended before a fit could be scored.
+.sim_no_fit <- function(task, status, ...) {
+  c(list(cell = task$cell$name, replicate = task$replicate, method = task$method$name,
+         family = task$family, status = status), list(...))
+}
+
+# One simulation task: generate, filter, plan, fit and score, returning the
+# compact result that the pool stores.
+.run_simulation_task <- function(task) {
+  t0 <- Sys.time()
+  method <- task$method
+  rep <- simulate_replicate(task$cell, task$seed)
+  datasets <- rep$datasets
+  if (method$subset != "F") {
+    keep <- vapply(datasets, dataset_format_group, character(1)) == method$subset
+    datasets <- datasets[keep]
+    if (length(datasets) == 0L) return(.sim_no_fit(task, "no_datasets"))
+  }
+  n_subset <- length(datasets)
+
+  if (method$filter) {
+    filtered <- production_filter(datasets, task$models$hier, seed = task$seed, verbose = FALSE)
+    if (is.null(filtered$datasets) || length(filtered$datasets) == 0L) {
+      return(.sim_no_fit(task, "filter_failed"))
+    }
+    datasets <- filtered$datasets
+  }
+
+  # the original model has no gates of its own
+  plan <- if (method$model == "orig") list(burr_fallback = FALSE, shared_phi = TRUE) else
+    production_fit_plan(task$family, datasets, task$models$hier, task$models$shared,
+                        gg_gate = method$gg_gate)
+  if (!is.null(plan$skip)) return(.sim_no_fit(task, "skipped", reason = plan$skip))
+  model_used <- if (method$model != "plan") method$model else if (plan$shared_phi) "shared" else "hier"
+  stan_model <- task$models[[model_used]]
+
+  stan_data <- prepare_stan_data_from_datasets(datasets, dist_type = .SIM_DIST[[task$family]],
+                                               custom_priors = method$custom_priors)
+  stan_data <- update_phi_prior(stan_data, datasets)
+  if (model_used == "orig") stan_data <- .orig_stan_data(stan_data)
+
+  # sparse replicates are scored against both targets (design section 12.1)
+  truth <- list(new_study = task$truth)
+  if (length(datasets) < 5L && method$subset == "F" && !method$filter) {
+    truth$observed <- true_observed_quantiles(rep, task$probs)
+  }
+  score <- function(res, timed_out = FALSE) {
+    scored <- evaluate_fit(res$fit, task$family, truth, probs = task$probs, seed = task$seed)
+    scored$diagnostics <- cbind(scored$diagnostics, data.frame(
+      converged = res$converged, tier = res$tier_label, tiers_tried = nrow(res$tiers_tried),
+      stopped = if (is.null(res$stopped)) NA_character_ else res$stopped, timed_out = timed_out,
+      model = model_used, burr_fallback = plan$burr_fallback,
+      n_subset = n_subset, n_fitted = length(datasets),
+      fit_secs = if (is.null(res$runtime_secs)) NA_real_ else res$runtime_secs,
+      total_secs = as.numeric(Sys.time() - t0, units = "secs")))
+    c(list(cell = task$cell$name, replicate = task$replicate, method = method$name,
+           family = task$family, status = "fitted"), scored)
+  }
+  # An unconverged tier is scored and kept, in case a later tier is cut off.
+  # The fit stops early enough to leave time for scoring, net of the checks.
+  partial_file <- paste0(task$output_file, ".partial")
+  res <- fit_with_escalation(
+    stan_data, stan_model, seed = task$seed, init = "prior", verbose = FALSE,
+    time_budget_secs = task$timeout_secs - .SIM_SCORE_SECS - as.numeric(Sys.time() - t0, units = "secs"),
+    first_tier = .SIM_FIRST_TIER,
+    on_tier = function(best) .save_rds_atomic(score(best, timed_out = TRUE), partial_file))
+  out <- score(res)
+  unlink(partial_file)
+  out
+}
+
+#' Task list for the simulation study
+#'
+#' One task per cell, replicate and method, for [fit_corpus_parallel()]. The
+#' replicate number is the seed, so a study is the same in every cell. Tasks
+#' whose result file exists are left out, which makes a rerun resume.
+#' `retry_errors` also reruns tasks that ended in an error or a timeout.
+#'
+#' @param cells List of cells from [simulation_cell()], each with a `name`.
+#' @param replicates Integer vector of replicate numbers.
+#' @param methods List of methods from [simulation_method()].
+#' @param models List with the compiled models `hier` and `shared`, and `orig`
+#'   if a method uses it.
+#' @param out_dir Folder for the result files.
+#' @param probs Probabilities of the scored quantiles.
+#' @param timeout_secs Time limit of one task.
+#' @param retry_errors Rerun tasks whose stored result is an error.
+#'
+#' @return A list of tasks.
+#' @export
+simulation_tasks <- function(cells, replicates, methods, models, out_dir,
+                             probs = c(0.5, 0.95, 0.99), timeout_secs = 30 * 60,
+                             retry_errors = FALSE) {
+  if (inherits(cells, "simulation_cell")) cells <- list(cells)
+  if (inherits(methods, "simulation_method")) methods <- list(methods)
+  cell_names <- vapply(cells, function(cl) if (is.null(cl$name)) NA_character_ else cl$name, character(1))
+  if (anyNA(cell_names) || anyDuplicated(cell_names) || any(grepl("__", cell_names, fixed = TRUE))) {
+    stop("every cell needs its own 'name', without a double underscore.", call. = FALSE)
+  }
+  if (anyDuplicated(vapply(methods, `[[`, character(1), "name"))) {
+    stop("method names must differ.", call. = FALSE)
+  }
+  needed <- c("hier", "shared", if (any(vapply(methods, `[[`, character(1), "model") == "orig")) "orig")
+  if (!all(needed %in% names(models))) {
+    stop("'models' needs the elements ", paste0("'", needed, "'", collapse = ", "), ".", call. = FALSE)
+  }
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+  tasks <- list()
+  for (cl in cells) {
+    truth <- true_population_quantiles(cl, probs)
+    for (m in methods) {
+      family <- if (is.null(m$family)) names(.SIM_DIST)[cl$dist_type] else m$family
+      for (r in replicates) {
+        label <- sprintf("%s__%s__r%04d", cl$name, m$name, r)
+        file <- file.path(out_dir, paste0(label, ".rds"))
+        if (file.exists(file) && !(retry_errors && !is.null(.read_rds_safe(file)$error))) next
+        tasks[[length(tasks) + 1L]] <- list(
+          label = label, output_file = file, run = .run_simulation_task, cell = cl, replicate = r,
+          seed = as.integer(r), method = m, family = family, models = models, truth = truth,
+          probs = probs, timeout_secs = timeout_secs)
+      }
+    }
+  }
+  tasks
+}
+
+#' Run simulation tasks in parallel
+#'
+#' Runs the tasks of [simulation_tasks()] through [fit_corpus_parallel()], one
+#' task per core with its chains in sequence, so no chain workers are spawned.
+#'
+#' @param tasks Tasks from [simulation_tasks()].
+#' @param reserve_cores Cores left free.
+#'
+#' @return Invisibly, the paths of the result files.
+#' @export
+run_simulation_tasks <- function(tasks, reserve_cores = 4) {
+  if (length(tasks) == 0L) return(invisible(character(0)))
+  old <- options(mc.cores = 1L)
+  on.exit(options(old), add = TRUE)
+  fit_corpus_parallel(tasks, chains_per_fit = 1, reserve_cores = reserve_cores,
+                      task_timeout_secs = max(vapply(tasks, `[[`, numeric(1), "timeout_secs")))
+}
+
+# Row-binds data frames whose columns differ, filling the gaps with NA.
+.rbind_fill <- function(dfs) {
+  dfs <- Filter(Negate(is.null), dfs)
+  if (length(dfs) == 0L) return(data.frame())
+  cols <- unique(unlist(lapply(dfs, names)))
+  out <- do.call(rbind, lapply(dfs, function(d) {
+    d[setdiff(cols, names(d))] <- NA
+    d[cols]
+  }))
+  rownames(out) <- NULL
+  out
+}
+
+#' Collect the stored results of the simulation study
+#'
+#' @param out_dir Folder written by the tasks of [simulation_tasks()].
+#'
+#' @return A list of three data frames, `estimates`, `hyper` and `runs` (one
+#'   row per task, including those that were skipped, failed or timed out).
+#' @export
+collect_simulation_results <- function(out_dir) {
+  files <- list.files(out_dir, pattern = "\\.rds$", full.names = TRUE)
+  res <- lapply(files, .read_rds_safe)
+  id <- function(r, f) {
+    if (is.null(r$cell)) {   # written by the pool for an error or a timeout
+      parts <- strsplit(sub("\\.rds$", "", basename(f)), "__", fixed = TRUE)[[1]]
+      return(data.frame(cell = parts[1], method = parts[2],
+                        replicate = as.integer(sub("^r", "", parts[3])),
+                        family = NA_character_, status = "error"))
+    }
+    data.frame(cell = r$cell, method = r$method, replicate = r$replicate,
+               family = r$family, status = r$status)
+  }
+  ids <- Map(id, res, files)
+  part <- function(name) .rbind_fill(Map(function(r, i) {
+    if (is.null(r[[name]])) NULL else cbind(i[c("cell", "method", "replicate", "family")], r[[name]],
+                                            row.names = NULL)
+  }, res, ids))
+  runs <- .rbind_fill(Map(function(r, i) {
+    extra <- if (!is.null(r$diagnostics)) r$diagnostics else
+      data.frame(reason = if (!is.null(r$reason)) r$reason else if (!is.null(r$error)) r$error else NA_character_)
+    cbind(i, extra, row.names = NULL)
+  }, res, ids))
+  list(estimates = part("estimates"), hyper = part("hyper"), runs = runs)
+}

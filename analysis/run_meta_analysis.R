@@ -48,7 +48,7 @@ dir.create(OUTDIR, showWarnings = FALSE, recursive = TRUE)
 # For interval-censored data the SD combines between-midpoint variance and
 # within-bin variance (uniform assumption): Var_total = Var_between + E[Var_within].
 .extract_central <- function(d) {
-  n <- if (!is.null(d$n)) d$n else sum(d$freq_count)
+  n <- if (!is.null(d[["n"]])) d[["n"]] else sum(d$freq_count)
 
   if (!is.null(d$mean)) {
     list(mean = d$mean, sd = d$sd, n = n,
@@ -543,7 +543,7 @@ cat(tex, "\n")
   k_sumstat <- 0L; N_sumstat <- 0L
 
   for (d in datasets) {
-    n  <- if (!is.null(d$n)) d$n else if (!is.null(d$freq_count)) sum(d$freq_count) else NA_integer_
+    n  <- if (!is.null(d[["n"]])) d[["n"]] else if (!is.null(d$freq_count)) sum(d$freq_count) else NA_integer_
     tp <- .composition_type(d)
     k_total <- k_total + 1L
     N_total <- N_total + if (!is.na(n)) n else 0L

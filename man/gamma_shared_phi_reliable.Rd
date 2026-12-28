@@ -9,8 +9,10 @@ gamma_shared_phi_reliable(
   stan_model,
   n_starts = 20,
   min_success_frac = 0.3,
-  iqr_tol = 0.1,
-  verbose = TRUE
+  value_tol = 0.1,
+  min_share = 0.5,
+  verbose = TRUE,
+  seed = 123
 )
 }
 \arguments{
@@ -19,16 +21,19 @@ gamma_shared_phi_reliable(
 
 \item{stan_model}{The compiled shared-phi model (\code{dist_type = 2}).}
 
-\item{n_starts}{Number of random-init \code{rstan::optimizing()} calls.}
+\item{n_starts}{Number of \code{rstan::optimizing()} calls.}
 
 \item{min_success_frac}{Minimum fraction of starts that must return a
-finite log-posterior (not error) at all.}
+finite log-posterior.}
 
-\item{iqr_tol}{Maximum tolerated interquartile range of log-posteriors
-across finite starts before they're judged to reflect more than one
-mode.}
+\item{value_tol, min_share}{A start agrees with the best one if its
+log-posterior is within \code{value_tol} of it. At least \code{min_share} of the
+finite starts must agree.}
 
 \item{verbose}{Print a one-line verdict.}
+
+\item{seed}{Seed for the starting values, so the verdict does not depend on
+the state of the random number stream.}
 }
 \value{
 \code{TRUE} if safe to attempt, \code{FALSE} if gamma should be skipped for
@@ -36,36 +41,8 @@ this pathogen/analysis (no fallback model exists, unlike Burr XII's
 \code{\link[=burr_phid_reliable]{burr_phid_reliable()}}).
 }
 \description{
-Diagnosed via \code{Zika/all/gamma} (2 datasets, mixed order-statistic and
-frequency-interval types): repeated MCMC escalation gave the same
-max_Rhat at both the cheap and moderate tiers - a genuinely
-weakly-identified surface, not a hard boundary wall like Burr XII's
-\code{kappa*phi_d>4} reject. Sample size alone does not predict this:
-\code{MVD/all/gamma} (also 2 datasets, but two \emph{homogeneous} quantile-type
-datasets) has one clearly dominant mode and converges cleanly;
-\code{YFV/all/gamma} (3 datasets, homogeneous frequency-table types)
-converges to a single sharp optimum.
-}
-\details{
-Detected via repeated random-init \code{optimizing()} calls, matching
-\code{\link[=burr_phid_reliable]{burr_phid_reliable()}}'s existing methodology, but with two changes
-found necessary during calibration against the real corpus (not just
-Zika): (1) Stan's default \code{init="random"} turned out to be a poor init
-strategy for this model - it produced spurious optimiser failures even
-on \code{MVD/all/gamma}, a known-good case (0/10 successes), fixed by
-sampling each start from a generic wide normal instead. (2) requiring an
-exact \code{return_code==0} was too strict for the same reason (many
-known-good fits, e.g. \code{EVD/all/gamma}, only hit \code{return_code==0} on a
-minority of starts) and the \emph{range} of successful log-posteriors was not
-robust - a single wild optimiser excursion (which happens even for
-clean cases, unrelated to real multimodality) inflates the range
-arbitrarily. The interquartile range (IQR) of all finite log-posteriors
-obtained (regardless of return code) is far more robust: every
-known-good case (MVD, YFV, SARS, Lassa, EVD) gives an IQR of exactly
-0.000 across repeated calibration runs with different seeds - the
-central bulk of starts always finds the identical answer - while Zika's
-IQR is consistently, clearly nonzero (0.3-1.2 across two independent
-seed replications), and the already-known-bad Nipah/gamma and RVF/gamma
-(both separately caught by \code{\link[=gamma_phi_extreme_safe]{gamma_phi_extreme_safe()}}) give IQRs in the
-hundreds to thousands.
+Runs the optimiser from several wide starting points and asks whether most
+of them reach the same best log-posterior. A surface where they do not is
+weakly identified and gamma sampling does not converge on it. Calibration is
+recorded in \code{REVISION_TODO.md} ("Gamma gate").
 }

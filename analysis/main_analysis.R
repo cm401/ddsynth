@@ -124,9 +124,7 @@ OLD_MODEL_FITS <- match.arg(OLD_MODEL_FITS, c("stop", "refit", "keep"))
 # Distribution fits to skip unconditionally, regardless of data.
 # Specified as a named list: pathogen key -> character vector of dist names.
 # Example: FORCE_SKIP <- list(SARS = c("burr"), Nipah = c("gamma", "weibull"))
-FORCE_SKIP <- list(
-  Flu = c("gamma")
-)
+FORCE_SKIP <- list()
 
 # ── 2. Output path ────────────────────────────────────────────────────────────
 
@@ -261,7 +259,7 @@ subgroup_config <- list(
     # pandemic, unlike H5N1's avian route. "nonseasonal" duplicates the
     # H5N1 subgroup above under a clearer reporting label.
     seasonal    = list(subgroup = c('H1N1', 'H2N2', 'H3N2', 'Influenza A', 'Influenza B')),
-    nonseasonal = list(subgroup = 'H5N1')
+    nonseasonal = list(subgroup = c('H5N1', 'H5N6', 'H7N9'))
   )
 )
 
@@ -337,10 +335,6 @@ SHARED_PHI_FAMILIES    <- c("gamma")
        paste(utils::head(labels, 5), collapse = ", "), ". Set OLD_MODEL_FITS to \"refit\" to ",
        "replace them or \"keep\" to reuse them. Nothing was fitted.",
        call. = FALSE)
-}
-
-.model_for_family <- function(dist_name) {
-  if (dist_name %in% SHARED_PHI_FAMILIES) stan_model_shared_phi else stan_model
 }
 
 .task_file <- function(pathogen, analysis_label, dist_name) {
@@ -441,71 +435,34 @@ for (pathogen in names(pathogen_registry)) {
 
   # Checks are run per family (see POINT4_LIKELIHOOD_MATHS.md Part E.10). Gamma
   # has none of its own and is protected by its reliability gates instead.
-  by_family <- list()
-
-  for (dist_name in HIERARCHICAL_FAMILIES) {
-
-    # Generalised gamma comes last. Its checks are skipped where the datasets
-    # the other families keep already fail its identifiability gate.
-    if (dist_name == "gengamma" &&
-        !.gg_checks_needed(datasets_full, lapply(by_family, `[[`, "datasets"))) {
-      message("\n  Checks for gengamma not needed: it is not fitted to the common datasets.")
-      next
-    }
-
-    checks_file <- .checks_file(pathogen, dist_name)
-
-    prior <- all_results[[pathogen]][["filtered"]][[dist_name]]
-    cached <- if (file.exists(checks_file)) .read_rds_safe(checks_file) else prior$checks
-    if (.checks_are_current(cached, datasets_full,
-                            if (OLD_MODEL_FITS != "keep") .model_md5[1])) {
-      by_family[[dist_name]] <- list(datasets = cached$datasets, checks = cached)
-      message("\n  Recovered filtered datasets for ", dist_name, " from cached checks.")
+  # Cached checks are reused if they were computed from the current corpus.
+  filtered <- production_filter(
+    datasets_full, stan_model, families = HIERARCHICAL_FAMILIES,
+    cached = function(dist_name) {
+      checks_file <- .checks_file(pathogen, dist_name)
+      prior  <- all_results[[pathogen]][["filtered"]][[dist_name]]
+      cached <- if (file.exists(checks_file)) .read_rds_safe(checks_file) else prior$checks
+      if (!.checks_are_current(cached, datasets_full,
+                               if (OLD_MODEL_FITS != "keep") .model_md5[1])) return(NULL)
       if (!file.exists(checks_file)) .save_rds_atomic(cached, checks_file)
-      next
-    }
-
-    message("\n  Running pre_inference_checks for filter (", dist_name, ")...")
-    checks_res <- tryCatch(
-      suppressWarnings(
-        pre_inference_checks(
-          datasets_full, stan_model,
-          dist_type = DIST_CODES[[dist_name]],
-          verbose   = FALSE,
-          filter    = TRUE,
-          loo_timeout_secs = CHECKS_LOO_TIMEOUT_SECS,
-          loo_workers      = CHECKS_LOO_WORKERS,
-          seed             = SEED
-        )
-      ),
-      error = function(e) {
-        message("  [WARN] pre_inference_checks failed for ", dist_name, ": ", conditionMessage(e),
-                ". Rerun to retry.")
-        NULL
-      }
-    )
-    # Not cached: a one-off failure must not become "no datasets removed".
-    if (is.null(checks_res)) {
-      checks_failed <- c(checks_failed, paste(pathogen, dist_name, sep = "/"))
-      by_family[[dist_name]] <- list(datasets = NULL, checks = NULL)
-      next
-    }
-    checks_res$model_md5 <- .model_md5[1]
-    .save_rds_atomic(checks_res, checks_file)
-    by_family[[dist_name]] <- list(datasets = checks_res$datasets, checks = checks_res)
-    n_removed <- length(datasets_full) - length(checks_res$datasets)
-    if (n_removed > 0) {
-      message("  Filter (", dist_name, ") removed ", n_removed, " dataset(s): ",
-              paste(setdiff(names(datasets_full),
-                            names(checks_res$datasets)), collapse = ", "))
-    } else {
-      message("  Filter (", dist_name, "): no datasets removed.")
-    }
+      cached
+    },
+    # Only successful checks are cached, so a one-off failure is retried.
+    on_checked = function(dist_name, checks) {
+      checks$model_md5 <- .model_md5[1]
+      .save_rds_atomic(checks, .checks_file(pathogen, dist_name))
+      checks
+    },
+    loo_timeout_secs = CHECKS_LOO_TIMEOUT_SECS, loo_workers = CHECKS_LOO_WORKERS, seed = SEED
+  )
+  by_family <- filtered$by_family
+  if (length(filtered$failed) > 0) {
+    checks_failed <- c(checks_failed, paste(pathogen, filtered$failed, sep = "/"))
   }
 
   # The headline uses one set of datasets for every family, so that weights and
   # estimates compare like with like.
-  common <- .common_filtered_datasets(datasets_full, lapply(by_family, `[[`, "datasets"))
+  common <- filtered$datasets
   analyses[["filtered"]] <- list(datasets = common, by_family = by_family)
   if (is.null(common)) {
     message("  [WARN] 'filtered' is not fitted: a family's checks failed.")
@@ -604,92 +561,22 @@ for (pathogen in names(pathogen_registry)) {
         next
       }
 
-      # Manual force-skip: skip distributions listed in FORCE_SKIP for this
-      # pathogen.  Stores the same sentinel structure as the automatic skips
-      # so the slot is recognised as complete on future re-runs.
-      if (dist_name %in% FORCE_SKIP[[pathogen]]) {
-        message("\n  [SKIP] ", pathogen, " / ", analysis_label,
-                " / ", dist_name, " — listed in FORCE_SKIP.")
+      # Reliability gates and model choice (production_fit_plan(), R/production.R).
+      # A skipped slot stores a sentinel, so it counts as complete on a rerun.
+      plan <- production_fit_plan(dist_name, analysis_datasets, stan_model, stan_model_shared_phi,
+                                  force_skip = dist_name %in% FORCE_SKIP[[pathogen]])
+      if (!is.null(plan$skip)) {
+        message("\n  [SKIP] ", pathogen, " / ", analysis_label, " / ", dist_name,
+                " (", plan$skip, ").")
         all_results[[pathogen]][[analysis_label]][[dist_name]] <-
-          list(skipped  = TRUE,
-               reason   = "force_skip",
-               datasets = analysis_datasets)
+          list(skipped = TRUE, reason = plan$skip, datasets = analysis_datasets)
         next
       }
-
-      # GG identifiability check: skip if data cannot reliably identify the
-      # extra shape parameter (kappa/Q).  Store a sentinel so this slot is
-      # recognised as complete on future re-runs.
-      if (dist_name == "gengamma" &&
-          !should_attempt_gg(analysis_datasets, verbose = FALSE)) {
-        message("\n  [SKIP] ", pathogen, " / ", analysis_label,
-                " / gengamma — failed identifiability heuristic ",
-                "(CV spread or information richness check).")
-        all_results[[pathogen]][[analysis_label]][["gengamma"]] <-
-          list(skipped  = TRUE,
-               reason   = "identifiability_heuristic",
-               datasets = analysis_datasets)
-        next
-      }
-
-      # Gamma shape check: skip if type-2 (median+IQR) data imply a
-      # concentrated distribution where central quantiles carry little
-      # shape information, causing flat likelihoods and slow sampling.
-      if (dist_name == "gamma" &&
-          !gamma_type2_reliable(analysis_datasets, verbose = FALSE)) {
-        message("\n  [SKIP] ", pathogen, " / ", analysis_label,
-                " / gamma — type-2 datasets have high implied shape;",
-                " central quantiles insufficient for reliable gamma shape",
-                " inference (gamma_type2_reliable() check failed).")
-        all_results[[pathogen]][[analysis_label]][["gamma"]] <-
-          list(skipped  = TRUE,
-               reason   = "gamma_type2_reliable",
-               datasets = analysis_datasets)
-        next
-      }
-
-      # Gamma numerical-fragility check (see gamma_phi_extreme_safe() docs).
-      if (dist_name == "gamma" &&
-          !gamma_phi_extreme_safe(analysis_datasets, verbose = FALSE)) {
-        message("\n  [SKIP] ", pathogen, " / ", analysis_label,
-                " / gamma — a dataset's implied shape is extreme enough to",
-                " risk grad_reg_lower_inc_gamma's slow-series regime",
-                " (gamma_phi_extreme_safe() check failed).")
-        all_results[[pathogen]][[analysis_label]][["gamma"]] <-
-          list(skipped  = TRUE,
-               reason   = "gamma_phi_extreme_safe",
-               datasets = analysis_datasets)
-        next
-      }
-
-      # Gamma shared-(mu0,tau,phi) weak-identifiability check (see
-      # gamma_shared_phi_reliable() docs). Distinct from the two checks above:
-      # not a hard boundary/slow-series issue, a genuinely flat/multimodal
-      # surface diagnosed via Zika/all/gamma. Not predicted by sample size
-      # alone (MVD/all/gamma has the same n=2 but converges cleanly), so this
-      # runs unconditionally rather than being gated on n_datasets.
-      if (dist_name == "gamma" &&
-          !gamma_shared_phi_reliable(analysis_datasets, stan_model_shared_phi, verbose = FALSE)) {
-        message("\n  [SKIP] ", pathogen, " / ", analysis_label,
-                " / gamma — independent optimiser starts found no dominant",
-                " mode in the shared (mu0, tau, phi) surface",
-                " (gamma_shared_phi_reliable() check failed).")
-        all_results[[pathogen]][[analysis_label]][["gamma"]] <-
-          list(skipped  = TRUE,
-               reason   = "gamma_shared_phi_reliable",
-               datasets = analysis_datasets)
-        next
-      }
-
-      # Burr XII per-study phi_d reliability check (see burr_phid_reliable() docs).
-      task_stan_model <- .model_for_family(dist_name)
-      if (dist_name == "burr" &&
-          !burr_phid_reliable(analysis_datasets, stan_model, verbose = FALSE)) {
+      if (plan$burr_fallback) {
         message("\n  [INFO] ", pathogen, " / ", analysis_label,
-                " / burr — falling back to shared-phi Burr XII ",
-                "(burr_phid_reliable() check failed).")
-        task_stan_model <- stan_model_shared_phi
+                " / burr falls back to shared-phi Burr XII (burr_phid_reliable() check failed).")
       }
+      task_stan_model <- plan$stan_model
 
       out_file <- .task_file(pathogen, analysis_label, dist_name)
       task <- list(

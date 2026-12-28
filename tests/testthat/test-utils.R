@@ -66,7 +66,7 @@ test_that("make_stan_init_fn sets loc_d_raw to zero vector of length n_datasets"
     )
   )
   init <- make_stan_init_fn(sd)()
-  expect_equal(init$loc_d_raw, rep(0.0, 3L))
+  expect_equal(as.numeric(init$loc_d_raw), rep(0.0, 3L))
 })
 
 # compile_stan_model ----------------------------------------------------------

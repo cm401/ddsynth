@@ -417,7 +417,7 @@ library(dplyr)
     if (!type %in% c("A", "B", "C")) next
 
     included <- nm %in% filtered_names
-    n_val    <- if (!is.null(d$n)) as.integer(d$n) else NA_integer_
+    n_val    <- if (!is.null(d[["n"]])) as.integer(d[["n"]]) else NA_integer_
     cite     <- .short_cite(d$source)
     subgrp   <- if (!is.null(d$subgroup) && nzchar(d$subgroup)) d$subgroup else NA_character_
     country  <- if (!is.null(d$country)  && nzchar(d$country))  d$country  else NA_character_

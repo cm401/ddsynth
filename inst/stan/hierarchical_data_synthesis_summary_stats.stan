@@ -1,5 +1,64 @@
 // hierarchical_data_synthesis_summary_stats.stan
 functions {
+  // Regularised incomplete gamma functions on the log scale, written out so
+  // that the shape gradient is exact (POINT1_LIKELIHOOD_MATHS.md Part K).
+  // log P(a, z) for z < a + 1, by the power series.
+  real log_gamma_p_series(real a, real z) {
+    real term = 1;
+    real total = 1;
+    int k = 0;
+    while (term > 1e-13 * total && k < 10000) {
+      k += 1;
+      term *= z / (a + k);
+      total += term;
+    }
+    return a * log(z) - z - lgamma(a + 1) + log(total);
+  }
+  // log Q(a, z) for z >= a + 1, by Legendre's continued fraction evaluated
+  // backwards. The term count is fixed in advance so the gradient converges,
+  // and capped so an absurd shape cannot exhaust memory.
+  real log_gamma_q_cf(real a, real z) {
+    real n_need = fmin(12 + 80 / z + 3 * sqrt(a), 4000);
+    int n = 12;
+    real f;
+    while (n < n_need) n += 1;
+    f = z + 2 * n + 1 - a;
+    for (j in 1:n) {
+      int i = n + 1 - j;
+      f = z + 2 * i - 1 - a - i * (i - a) / f;
+    }
+    return a * log(z) - z - lgamma(a) - log(f);
+  }
+  // (log P, log Q) from one evaluation. P = 0 at z <= 0 and 1 at z = Inf.
+  vector log_gamma_pq(real a, real z) {
+    vector[2] out;
+    if (z <= 0 || is_inf(z)) {
+      out[1] = z <= 0 ? negative_infinity() : 0;
+      out[2] = z <= 0 ? 0 : negative_infinity();
+      return out;
+    }
+    if (z < a + 1) {
+      out[1] = log_gamma_p_series(a, z);
+      out[2] = log1m_exp(out[1]);
+    } else {
+      out[2] = log_gamma_q_cf(a, z);
+      out[1] = log1m_exp(out[2]);
+    }
+    return out;
+  }
+  real log_gamma_p(real a, real z) {
+    if (z <= 0) return negative_infinity();
+    if (is_inf(z)) return 0;
+    if (z < a + 1) return log_gamma_p_series(a, z);
+    return log1m_exp(log_gamma_q_cf(a, z));
+  }
+  real log_gamma_q(real a, real z) {
+    if (z <= 0) return 0;
+    if (is_inf(z)) return negative_infinity();
+    if (z < a + 1) return log1m_exp(log_gamma_p_series(a, z));
+    return log_gamma_q_cf(a, z);
+  }
+
   // CDF for each distribution
   real dist_cdf_fun(real x, int dist_type, real loc, real phi, real kappa) {
     if (dist_type == 1) {  // lognormal
@@ -8,7 +67,7 @@ functions {
       real mean_d = exp(loc);
       real shape = phi;
       real rate = shape / mean_d;
-      return gamma_cdf(x | shape, rate);
+      return exp(log_gamma_p(shape, x * rate));
     } else if (dist_type == 3) {  // weibull
       real scale = exp(loc);
       real shape = phi;
@@ -19,7 +78,7 @@ functions {
     } else if (dist_type == 5) {  // generalised gamma (Prentice): mu=loc, sigma=phi, Q=kappa
       real gamma_shape = 1.0 / (kappa * kappa);
       real w = (log(x) - loc) / phi;
-      return gamma_cdf(gamma_shape * exp(kappa * w) | gamma_shape, 1);
+      return exp(log_gamma_p(gamma_shape, gamma_shape * exp(kappa * w)));
     }
     return 0;
   }
@@ -72,7 +131,7 @@ functions {
     } else if (dist_type == 2) {  // gamma
       real mean_d = exp(loc);
       real rate   = phi / mean_d;
-      return gamma_lcdf(x | phi, rate);
+      return log_gamma_p(phi, x * rate);
     } else if (dist_type == 3) {  // weibull
       real scale = exp(loc);
       return weibull_lcdf(x | phi, scale);
@@ -82,7 +141,7 @@ functions {
     } else if (dist_type == 5) {  // generalised gamma (Prentice): mu=loc, sigma=phi, Q=kappa
       real gamma_shape = 1.0 / (kappa * kappa);
       real w = (log(x) - loc) / phi;
-      return gamma_lcdf(gamma_shape * exp(kappa * w) | gamma_shape, 1);
+      return log_gamma_p(gamma_shape, gamma_shape * exp(kappa * w));
     }
     return negative_infinity();
   }
@@ -97,7 +156,7 @@ functions {
     } else if (dist_type == 2) {  // gamma
       real mean_d = exp(loc);
       real rate   = phi / mean_d;
-      return gamma_lccdf(x | phi, rate);
+      return log_gamma_q(phi, x * rate);
     } else if (dist_type == 3) {  // weibull
       real scale = exp(loc);
       return weibull_lccdf(x | phi, scale);
@@ -107,7 +166,7 @@ functions {
     } else if (dist_type == 5) {  // generalised gamma (Prentice)
       real gamma_shape = 1.0 / (kappa * kappa);
       real w = (log(x) - loc) / phi;
-      return gamma_lccdf(gamma_shape * exp(kappa * w) | gamma_shape, 1);
+      return log_gamma_q(gamma_shape, gamma_shape * exp(kappa * w));
     }
     return negative_infinity();
   }
@@ -122,8 +181,21 @@ functions {
     real log_f   = dist_logpdf_fun(x, dist_type, loc, phi, kappa);
     real log_F   = 0.0;
     real log_1mF = 0.0;
-    if (k > 1) log_F   = dist_log_cdf_fun(x, dist_type, loc, phi, kappa);
-    if (k < n) log_1mF = dist_log_ccdf_fun(x, dist_type, loc, phi, kappa);
+    if (k > 1 && k < n && x > 0 && (dist_type == 2 || dist_type == 5)) {
+      // both tails from one incomplete gamma evaluation
+      vector[2] pq;
+      if (dist_type == 2) {
+        pq = log_gamma_pq(phi, x * phi / exp(loc));
+      } else {
+        real gamma_shape = 1.0 / (kappa * kappa);
+        pq = log_gamma_pq(gamma_shape, gamma_shape * exp(kappa * (log(x) - loc) / phi));
+      }
+      log_F   = pq[1];
+      log_1mF = pq[2];
+    } else {
+      if (k > 1) log_F   = dist_log_cdf_fun(x, dist_type, loc, phi, kappa);
+      if (k < n) log_1mF = dist_log_ccdf_fun(x, dist_type, loc, phi, kappa);
+    }
 
     // Normalising constant n!/((k-1)!(n-k)!), written with lgamma so that k
     // may be fractional: an even-n median has rank (n+1)/2, midway between the

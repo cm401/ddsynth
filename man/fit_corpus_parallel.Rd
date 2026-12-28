@@ -24,7 +24,9 @@ family, see \code{analysis/main_analysis.R}'s \code{SHARED_PHI_FAMILIES}),
 \code{output_file} (path to save this task's result to, replacing any existing
 file), and optionally \code{model_md5} (stored with the result),
 \code{timeout_secs} (this task's own time limit) and \code{custom_priors} (passed to
-\code{\link[=prepare_stan_data_from_datasets]{prepare_stan_data_from_datasets()}}).}
+\code{\link[=prepare_stan_data_from_datasets]{prepare_stan_data_from_datasets()}}). A task with a function \code{run} is
+not fitted here. \code{run(task)} is called and what it returns is stored in
+\code{output_file}.}
 
 \item{chains_per_fit}{Chains used within each individual fit (passed to
 \code{\link[=fit_with_escalation]{fit_with_escalation()}} tiers implicitly - currently fixed at 4 within
