@@ -1378,8 +1378,8 @@ datasets_flu <- list(
     # observations, so maximum error = 0.5 days). Lower bound = max(0, S-ER),
     # upper bound = S-EL. 129/134 lower bounds floored to 0 due to wide
     # exposure windows (EL=7.25, ER >= S_mid for most school-contact cases).
-    # Authors' log-normal fit (full doubly censored likelihood): median 1.4 days
-    # (95% CI 5.9-6.8), dispersion 1.19 (95% CI 1.15-1.24).
+    # The authors' lognormal fit with the full doubly censored likelihood gives a
+    # median of 1.4 days (95% CI 1.0 to 1.8) and 95% of cases by 2.2 days (1.7 to 2.6).
     freq_lower = c(
       0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
       0, 0, 0, 0, 0, 0, 0, 0, 0, 0,

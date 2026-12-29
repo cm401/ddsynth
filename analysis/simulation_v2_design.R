@@ -126,10 +126,10 @@ sim_core_design <- function() {
                     trunc_share = sh, trunc_tail = s), list(PROD), 100L)
   }
 
-  # M6a, bias in summary studies, fitted to all, I only and S only
+  # M6a, bias in summary studies, fitted to all, filtered, I only and S only
   for (b in c(0.15, 0.30)) {
     add("M6a", cells(c("LN", "BH"), sprintf("bias%02d", 100 * b), bias_S = b),
-        list(simulation_method("F"), simulation_method("I", subset = "I"),
+        list(simulation_method("F"), FILT, simulation_method("I", subset = "I"),
              simulation_method("S", subset = "S")), 200L)
   }
   out

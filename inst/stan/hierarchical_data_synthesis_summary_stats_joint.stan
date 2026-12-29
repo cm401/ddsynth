@@ -770,6 +770,7 @@ model {
           // hierarchical_data_synthesis_summary_stats.stan for the full
           // rationale): fades to exactly 0 by kc=4+KC_MARGIN, leaving
           // every configuration outside this small margin unchanged.
+          // a prior on this study's own dispersion, so it enters once per study
           if (kc < 4.0 + 0.5) {
             target += log(kc - 4.0) - log(0.5);
           }

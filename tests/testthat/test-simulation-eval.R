@@ -225,6 +225,29 @@ test_that("a forced model runs no gate and a finished task clears its leftovers"
   expect_true(all(seen$summary_type %in% c(1L, 3L, 4L)))
   expect_false(any(file.exists(paste0(task$output_file, c(".partial", ".prev")))))
 
+  expect_false(is.null(res$fit_key))
+  expect_true(is.na(res$diagnostics$copied_from))
+
+  # a second method that ends in the same fit copies the stored result
+  saveRDS(res, task$output_file)
+  twin <- task
+  twin$method <- simulation_method("HIER2", family = "burr", model = "hier")
+  twin$output_file <- sub("HIER", "HIER2", task$output_file, fixed = TRUE)
+  seen$model <- NULL
+  copy <- .run_simulation_task(twin)
+  expect_null(seen$model)
+  expect_equal(copy$method, "HIER2")
+  expect_equal(copy$diagnostics$copied_from, "HIER")
+  expect_equal(copy$fit_key, res$fit_key)
+  # another replicate, another model or an unfinished fit is not copied
+  other <- twin; other$replicate <- 2L; other$seed <- 2L
+  other$output_file <- sub("r0001", "r0002", twin$output_file, fixed = TRUE)
+  expect_true(is.na(.run_simulation_task(other)$diagnostics$copied_from))
+  part <- res; part$diagnostics$timed_out <- TRUE
+  saveRDS(part, task$output_file)
+  expect_true(is.na(.run_simulation_task(twin)$diagnostics$copied_from))
+  unlink(task$output_file)
+
   task$method <- simulation_method("SHARED", family = "burr", model = "shared")
   expect_equal(.run_simulation_task(task)$diagnostics$model, "shared")
   expect_equal(seen$model, "s")

@@ -17,7 +17,8 @@ A list of data frames. \code{runs} has one row per task of the manifest
 with its \code{class} (\code{"fitted"}, \code{"budget_stop"}, \code{"partial"}, \code{"gate_skip"},
 \code{"no_fit"}, \code{"error"}, \code{"timeout"}, \code{"corrupt"}, \code{"incompatible"} or
 \code{"missing"}). \code{estimates} and \code{hyper} hold the scored fits, with \code{class}
-and \code{converged}. \code{extra} lists result files outside the manifest.
+and \code{converged}, and \code{loo} their pointwise LOO per study, for stacking.
+\code{extra} lists result files outside the manifest.
 }
 \description{
 Reads the results listed in the manifest of the folder and classes each one

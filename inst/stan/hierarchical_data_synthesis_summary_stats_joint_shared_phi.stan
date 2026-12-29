@@ -682,6 +682,17 @@ model {
   loc_d_raw ~ std_normal();
   beta_loc ~ normal(0, beta_loc_sd);
 
+  // Burr XII with a mean and SD study. A prior term keeps kappa * phi off
+  // the fourth-moment boundary at 4. It is zero from 4.5 and applied once,
+  // whatever the number of such studies (POINT1_LIKELIHOOD_MATHS.md Part L).
+  if (dist_type == 4) {
+    int has_type3 = 0;
+    for (d in 1:n_datasets) if (summary_type[d] == 3) has_type3 = 1;
+    if (has_type3 && kappa * phi > 4.0 && kappa * phi < 4.5) {
+      target += log(kappa * phi - 4.0) - log(0.5);
+    }
+  }
+
   for (d in 1:n_datasets) {
     real loc = loc_d[d];
     int n = n_obs[d];
@@ -747,13 +758,7 @@ model {
           moments_ok = 0;
           target += negative_infinity();
         } else {
-          // Smooth log-barrier just above the true boundary (see
-          // hierarchical_data_synthesis_summary_stats.stan for the full
-          // rationale): fades to exactly 0 by kc=4+KC_MARGIN, leaving
-          // every configuration outside this small margin unchanged.
-          if (kc < 4.0 + 0.5) {
-            target += log(kc - 4.0) - log(0.5);
-          }
+          // the prior term near the boundary is added once, before this loop
           real lam = exp(loc);
           real m1 = lam   * kappa * exp(lbeta(kappa - 1.0/phi, 1 + 1.0/phi));
           real m2 = lam^2 * kappa * exp(lbeta(kappa - 2.0/phi, 1 + 2.0/phi));

@@ -263,6 +263,30 @@ compile_original_model <- function() {
   invisible(manifest)
 }
 
+# Pointwise LOO of a fit, one row per study, for stacking across the fits of
+# one replicate. NULL if it cannot be computed.
+.sim_loo <- function(fit, dataset_names) {
+  tryCatch({
+    ll <- .study_log_lik(rstan::extract(fit, "log_lik")$log_lik, dataset_names)
+    lo <- suppressWarnings(loo::loo(ll))
+    data.frame(dataset = dataset_names, elpd_loo = unname(lo$pointwise[, "elpd_loo"]),
+               pareto_k = unname(lo$diagnostics$pareto_k), stringsAsFactors = FALSE)
+  }, error = function(e) NULL)
+}
+
+# A finished result of the same replicate and cell whose fit has the same key,
+# so the same data, priors, model, seed and scoring. NULL if there is none.
+.sim_twin_result <- function(task, fit_key) {
+  own <- basename(task$output_file)
+  files <- list.files(dirname(task$output_file), pattern = sprintf("__r%04d\\.rds$", task$replicate))
+  files <- setdiff(files[startsWith(files, paste0(task$cell$name, "__"))], own)
+  for (f in files) {
+    r <- .read_rds_safe(file.path(dirname(task$output_file), f))
+    if (.sim_result_class(r) == "fitted" && identical(r$fit_key, fit_key)) return(r)
+  }
+  NULL
+}
+
 # One simulation task, which generates, filters, plans, fits and scores, returning the
 # compact result that the pool stores.
 .run_simulation_task <- function(task) {
@@ -303,18 +327,33 @@ compile_original_model <- function() {
   if (length(datasets) < 5L && method$subset == "F" && !method$filter) {
     truth$observed <- true_observed_quantiles(rep, task$probs)
   }
+  # Methods that end in the same fit share it, e.g. PROD and a forced model.
+  fit_key <- .sim_md5(list(.SIM_VERSION, stan_data, task$model_ids[[model_used]], task$family,
+                           task$seed, task$probs, truth, .SIM_FIRST_TIER))
+  twin <- .sim_twin_result(task, fit_key)
+  if (!is.null(twin)) {
+    twin$diagnostics$copied_from <- twin$method
+    twin$diagnostics$burr_fallback <- plan$burr_fallback
+    twin$diagnostics$n_subset <- n_subset
+    twin$diagnostics$total_secs <- as.numeric(Sys.time() - t0, units = "secs")
+    twin$method <- method$name
+    twin$fingerprint <- task$fingerprint
+    unlink(paste0(task$output_file, c(".partial", ".prev")))
+    return(twin)
+  }
   score <- function(res, timed_out = FALSE) {
     scored <- evaluate_fit(res$fit, task$family, truth, probs = task$probs, seed = task$seed,
                            summary_type = if (model_used != "orig") stan_data$summary_type)
     scored$diagnostics <- cbind(scored$diagnostics, data.frame(
       converged = res$converged, tier = res$tier_label, tiers_tried = nrow(res$tiers_tried),
       stopped = if (is.null(res$stopped)) NA_character_ else res$stopped, timed_out = timed_out,
-      model = model_used, burr_fallback = plan$burr_fallback,
+      model = model_used, copied_from = NA_character_, burr_fallback = plan$burr_fallback,
       n_subset = n_subset, n_fitted = length(datasets),
       fit_secs = if (is.null(res$runtime_secs)) NA_real_ else res$runtime_secs,
       total_secs = as.numeric(Sys.time() - t0, units = "secs")))
     c(list(cell = task$cell$name, replicate = task$replicate, method = method$name,
-           family = task$family, fingerprint = task$fingerprint, status = "fitted"), scored)
+           family = task$family, fingerprint = task$fingerprint, fit_key = fit_key, status = "fitted",
+           loo = if (model_used != "orig") .sim_loo(res$fit, names(datasets))), scored)
   }
   # An unconverged tier is scored and kept, in case a later tier is cut off.
   # The fit stops early enough to leave time for scoring, net of the checks.
@@ -336,7 +375,9 @@ compile_original_model <- function() {
 #' whose result file exists are left out, which makes a rerun resume. Each task
 #' carries a fingerprint of its cell, method, scoring and Stan code, written to
 #' `manifest.csv` in `out_dir`. A stored result with another fingerprint stops
-#' the call, since it belongs to a different design.
+#' the call, since it belongs to a different design. A task whose fit would
+#' repeat a finished fit of the same replicate copies that result
+#' (`copied_from` in its diagnostics).
 #'
 #' @param cells List of cells from [simulation_cell()], each with a `name`.
 #' @param replicates Integer vector of replicate numbers.
@@ -398,7 +439,7 @@ simulation_tasks <- function(cells, replicates, methods, models, out_dir,
           label = labels[i], output_file = file, run = .run_simulation_task, cell = cl,
           replicate = replicates[i], seed = as.integer(replicates[i]), method = m, family = family,
           models = models, truth = truth, probs = probs, timeout_secs = timeout_secs,
-          fingerprint = fingerprint)
+          fingerprint = fingerprint, model_ids = model_ids)
       }
     }
   }
@@ -463,7 +504,8 @@ run_simulation_tasks <- function(tasks, reserve_cores = 4) {
 #'   with its `class` (`"fitted"`, `"budget_stop"`, `"partial"`, `"gate_skip"`,
 #'   `"no_fit"`, `"error"`, `"timeout"`, `"corrupt"`, `"incompatible"` or
 #'   `"missing"`). `estimates` and `hyper` hold the scored fits, with `class`
-#'   and `converged`. `extra` lists result files outside the manifest.
+#'   and `converged`, and `loo` their pointwise LOO per study, for stacking.
+#'   `extra` lists result files outside the manifest.
 #' @export
 collect_simulation_results <- function(out_dir, manifest = NULL) {
   if (is.null(manifest)) {
@@ -499,6 +541,7 @@ collect_simulation_results <- function(out_dir, manifest = NULL) {
   class <- vapply(res, `[[`, character(1), "class")
   scored <- class %in% c("fitted", "budget_stop", "partial")
   part <- function(name) .rbind_fill(lapply(which(scored), function(i) {
+    if (is.null(res[[i]][[name]])) return(NULL)
     cbind(manifest[i, ids], class = class[i], converged = isTRUE(res[[i]]$diagnostics$converged),
           res[[i]][[name]], row.names = NULL)
   }))
@@ -508,6 +551,6 @@ collect_simulation_results <- function(out_dir, manifest = NULL) {
       data.frame(reason = if (!is.null(r$reason)) r$reason else if (!is.null(r$error)) r$error else NA_character_)
     cbind(manifest[i, ids], class = class[i], extra, row.names = NULL)
   }))
-  list(estimates = part("estimates"), hyper = part("hyper"), runs = runs,
+  list(estimates = part("estimates"), hyper = part("hyper"), loo = part("loo"), runs = runs,
        extra = setdiff(stored, manifest$label))
 }

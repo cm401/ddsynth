@@ -44,5 +44,7 @@ replicate number is the seed, so a study is the same in every cell. Tasks
 whose result file exists are left out, which makes a rerun resume. Each task
 carries a fingerprint of its cell, method, scoring and Stan code, written to
 \code{manifest.csv} in \code{out_dir}. A stored result with another fingerprint stops
-the call, since it belongs to a different design.
+the call, since it belongs to a different design. A task whose fit would
+repeat a finished fit of the same replicate copies that result
+(\code{copied_from} in its diagnostics).
 }

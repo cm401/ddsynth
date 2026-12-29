@@ -808,6 +808,7 @@ model {
           // boundary, while leaving every configuration outside this small
           // margin (the overwhelming majority of parameter space)
           // numerically identical to before.
+          // a prior on this study's own dispersion, so it enters once per study
           if (kc < 4.0 + 0.5) {
             target += log(kc - 4.0) - log(0.5);
           }

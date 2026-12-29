@@ -25,7 +25,9 @@ design <- sim_core_design()
 tasks  <- sim_core_tasks(design, models, OUT_DIR, max_R = MAX_R, timeout_secs = TASK_TIMEOUT_SECS)
 # long fits first, so the pool does not end on a few slow tasks
 slow <- vapply(tasks, function(t) (t$family == "gamma") + t$method$filter, numeric(1))
-tasks <- tasks[order(-slow)]
+# forced models after the production method, whose fit they can copy
+forced <- vapply(tasks, function(t) t$method$model != "plan", logical(1))
+tasks <- tasks[order(-slow, forced)]
 message(length(tasks), " tasks to run, results in ", OUT_DIR)
 
 t0 <- Sys.time()
