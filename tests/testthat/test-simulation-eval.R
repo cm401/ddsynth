@@ -181,21 +181,169 @@ test_that("collection audits the folder against the manifest", {
   expect_length(sub$extra, 6)
 })
 
-test_that("a rerun keeps the old result until the new one is written", {
+test_that("the best scored fit survives repeated failed reruns", {
   skip_on_os("windows")
   dir <- tempfile("simprev")
-  dir.create(dir)
   on.exit(unlink(dir, recursive = TRUE))
-  mk <- function(label, run) list(label = label, output_file = file.path(dir, paste0(label, ".rds")),
-                                  run = run, timeout_secs = 60)
-  tasks <- list(mk("bad", function(task) stop("no")))
-  saveRDS(list(old = TRUE), tasks[[1]]$output_file)
-  suppressMessages(run_simulation_tasks(tasks, reserve_cores = 4))
-  expect_match(readRDS(tasks[[1]]$output_file)$error, "task function failed")
-  expect_true(readRDS(paste0(tasks[[1]]$output_file, ".prev"))$old)
+  pool <- data.frame(type = c(1L, 3L, 4L), n = c(20L, 50L, 30L))
+  cell <- simulation_cell("lognormal", phi0 = 0.4, pool = pool, name = "ln")
+  task <- simulation_tasks(cell, 1, simulation_method("PROD"), list(hier = "h", shared = "s"), dir)[[1]]
+  scored <- function(rhat, timed_out, tiers = 1L, converged = FALSE) {
+    list(cell = "ln", replicate = 1L, method = "PROD", family = "lognormal",
+         fingerprint = task$fingerprint, status = "fitted",
+         estimates = data.frame(target = "new_study", measure = "quantile", prob = 0.5, truth = 5, estimate = rhat),
+         hyper = data.frame(parameter = "mu0", estimate = 1.8),
+         diagnostics = data.frame(max_rhat = rhat, converged = converged, timed_out = timed_out, tiers_tried = tiers))
+  }
+  prev_file <- paste0(task$output_file, ".prev")
+  run <- function(fun) {
+    task$run <- fun
+    suppressMessages(run_simulation_tasks(list(task), reserve_cores = 4))
+  }
+  collect <- function() collect_simulation_results(dir)
+
+  saveRDS(scored(1.3, timed_out = TRUE), task$output_file)
+  # two failed reruns in a row leave the partial fit as the backup
+  for (i in 1:2) {
+    run(function(task) stop("no"))
+    expect_match(readRDS(task$output_file)$error, "task function failed")
+    expect_equal(readRDS(prev_file)$diagnostics$max_rhat, 1.3)
+    out <- collect()
+    expect_equal(out$runs$class, "partial")
+    expect_match(out$runs$last_failure, "task function failed")
+    expect_equal(out$estimates$estimate, 1.3)
+  }
+  # a lost or unreadable primary file also falls back on it
+  unlink(task$output_file)
+  expect_equal(collect()$runs$class, "partial")
+  expect_equal(collect()$runs$last_failure, "missing")
+  writeLines("not an rds file", task$output_file)
+  expect_equal(collect()$runs$class, "partial")
+  # a backup of another design is not used
+  other <- scored(1.3, timed_out = TRUE); other$fingerprint <- "other"
+  saveRDS(other, prev_file)
+  expect_equal(collect()$runs$class, "corrupt")
+  saveRDS(scored(1.3, timed_out = TRUE), prev_file)
+
+  # a second cut-off fit that is worse gives way to the backup
+  run(function(task) scored(2.5, timed_out = TRUE))
+  expect_equal(readRDS(task$output_file)$diagnostics$max_rhat, 1.3)
+  expect_false(file.exists(prev_file))
+  # a better one replaces it
+  run(function(task) scored(1.1, timed_out = TRUE, tiers = 2L))
+  expect_equal(readRDS(task$output_file)$diagnostics$max_rhat, 1.1)
+  expect_false(file.exists(prev_file))
+  # a finished fit replaces a cut-off one and clears the leftovers
+  file.create(paste0(task$output_file, ".partial"))
+  run(function(task) { file.create(paste0(task$output_file, ".partial")); scored(1.01, timed_out = FALSE, converged = TRUE) })
+  expect_equal(collect()$runs$class, "fitted")
+  expect_true(is.na(collect()$runs$last_failure))
+  expect_false(any(file.exists(paste0(task$output_file, c(".partial", ".prev")))))
 })
 
-test_that("a forced model runs no gate and a finished task clears its leftovers", {
+test_that("scored fits are ranked by convergence, tier and Rhat", {
+  f <- function(conv, tiers, rhat) list(diagnostics = data.frame(converged = conv, tiers_tried = tiers, max_rhat = rhat))
+  expect_true(.sim_better(f(TRUE, 1, 1.04), f(FALSE, 3, 1.06)))
+  expect_true(.sim_better(f(FALSE, 2, 1.5), f(FALSE, 1, 1.2)))
+  expect_true(.sim_better(f(FALSE, 1, 1.2), f(FALSE, 1, 1.5)))
+  expect_false(.sim_better(f(FALSE, 1, 1.2), f(FALSE, 1, 1.2)))
+  expect_false(.sim_better(list(), f(FALSE, 1, 1.2)))
+  expect_true(.sim_better(f(FALSE, 1, 1.2), list()))
+})
+
+test_that("failed checks, an emptied list and an empty subset are told apart", {
+  dir <- tempfile("simfilter")
+  on.exit(unlink(dir, recursive = TRUE))
+  pool <- data.frame(type = c(1L, 3L, 4L), n = c(20L, 50L, 30L))
+  cell <- simulation_cell("lognormal", phi0 = 0.4, pool = pool, name = "ln")
+  methods <- list(simulation_method("FILT", filter = TRUE), simulation_method("I", subset = "I"))
+  models <- list(hier = "h", shared = "s")
+  tasks <- simulation_tasks(cell, 1:3, methods, models, dir)
+  filt <- Filter(function(t) t$method$name == "FILT", tasks)
+
+  local_mocked_bindings(production_filter = function(datasets, ...) list(datasets = NULL, failed = c("weibull", "burr")))
+  err <- .run_simulation_task(filt[[1]])
+  expect_equal(err$status, "filter_error")
+  expect_match(err$reason, "weibull, burr")
+  local_mocked_bindings(production_filter = function(datasets, ...) list(datasets = list(), failed = character(0)))
+  empty <- .run_simulation_task(filt[[2]])
+  expect_equal(empty$status, "filtered_empty")
+  local_mocked_bindings(dataset_format_group = function(d) "S")
+  none <- .run_simulation_task(Filter(function(t) t$method$name == "I", tasks)[[1]])
+  expect_equal(none$status, "no_datasets")
+
+  expect_equal(.sim_result_class(err), "filter_error")
+  expect_equal(.sim_result_class(list(status = "filter_failed")), "filter_error")
+  expect_equal(.sim_result_class(empty), "no_fit")
+  expect_equal(.sim_result_class(none), "no_fit")
+
+  saveRDS(err, filt[[1]]$output_file)
+  saveRDS(empty, filt[[2]]$output_file)
+  saveRDS(none, Filter(function(t) t$method$name == "I", tasks)[[1]]$output_file)
+  runs <- collect_simulation_results(dir)$runs
+  runs <- runs[!runs$class == "missing", ]
+  expect_setequal(paste(runs$class, runs$status), c("filter_error filter_error", "no_fit filtered_empty", "no_fit no_datasets"))
+  expect_match(runs$reason[runs$class == "filter_error"], "checks failed for weibull, burr")
+  # only the failed checks are run again
+  again <- simulation_tasks(cell, 1:3, methods, models, dir, retry_errors = TRUE)
+  expect_length(again, 4)
+  expect_true(filt[[1]]$label %in% vapply(again, `[[`, "", "label"))
+  expect_false(filt[[2]]$label %in% vapply(again, `[[`, "", "label"))
+  expect_length(simulation_tasks(cell, 1:3, methods, models, dir), 3)
+})
+
+test_that("a fingerprint does not depend on the other methods of the call", {
+  pool <- data.frame(type = c(1L, 3L, 4L), n = c(20L, 50L, 30L))
+  cell <- simulation_cell("lognormal", phi0 = 0.4, pool = pool, name = "ln")
+  PROD <- simulation_method("PROD"); ORIG <- simulation_method("ORIG", model = "orig")
+  HIER <- simulation_method("HIER", model = "hier"); SHARED <- simulation_method("SHARED", model = "shared")
+  fp <- function(methods, models) {
+    dir <- tempfile("simfp"); on.exit(unlink(dir, recursive = TRUE))
+    m <- attr(simulation_tasks(cell, 1, methods, models, dir), "manifest")
+    stats::setNames(m$fingerprint, m$method)
+  }
+  models <- list(hier = "h", shared = "s", orig = "o")
+  alone <- fp(list(PROD), models)
+  all4 <- fp(list(ORIG, SHARED, HIER, PROD), models)
+  expect_equal(all4[["PROD"]], alone[["PROD"]])
+  expect_equal(fp(list(PROD, ORIG), models)[["ORIG"]], all4[["ORIG"]])
+  # a model a method cannot reach leaves it alone, one it can reach does not
+  new_orig <- fp(list(ORIG, SHARED, HIER, PROD), list(hier = "h", shared = "s", orig = "o2"))
+  expect_equal(new_orig[c("PROD", "HIER", "SHARED")], all4[c("PROD", "HIER", "SHARED")])
+  expect_false(new_orig[["ORIG"]] == all4[["ORIG"]])
+  new_shared <- fp(list(ORIG, SHARED, HIER, PROD), list(hier = "h", shared = "s2", orig = "o"))
+  expect_equal(new_shared[c("HIER", "ORIG")], all4[c("HIER", "ORIG")])
+  expect_false(new_shared[["PROD"]] == all4[["PROD"]])
+  expect_false(new_shared[["SHARED"]] == all4[["SHARED"]])
+  # a stored result stays usable when a comparator is added
+  dir <- tempfile("simfp2"); on.exit(unlink(dir, recursive = TRUE))
+  t1 <- simulation_tasks(cell, 1, PROD, models, dir)[[1]]
+  saveRDS(list(cell = "ln", replicate = 1L, method = "PROD", family = "lognormal",
+               fingerprint = t1$fingerprint, status = "skipped", reason = "x"), t1$output_file)
+  expect_equal(vapply(simulation_tasks(cell, 1, list(PROD, ORIG), models, dir), function(t) t$method$name, ""), "ORIG")
+})
+
+test_that("the LOO of a fit comes with a status that explains a gap", {
+  ll <- matrix(rnorm(200 * 9, -3, 0.1), 200, 9)
+  local_mocked_bindings(extract = function(fit, pars) list(log_lik = fit), .package = "rstan")
+  ok <- .sim_loo(ll, c("a", "b", "c"))
+  expect_equal(ok$loo$dataset, c("a", "b", "c"))
+  expect_equal(ok$status$loo_status, "ok")
+  expect_equal(c(ok$status$loo_n_expected, ok$status$loo_n_observed, ok$status$loo_n_bad_k), c(3, 3, 0))
+  bad <- .sim_loo(ll, c("a", "b"))
+  expect_null(bad$loo)
+  expect_equal(bad$status$loo_status, "failed")
+  expect_match(bad$status$loo_error, "three terms")
+  expect_equal(c(bad$status$loo_n_expected, bad$status$loo_n_observed), c(2, 0))
+  ll[1:3, 1:3] <- -60
+  expect_equal(.sim_loo(ll, c("a", "b", "c"))$status$loo_status, "high_k")
+  off <- .sim_loo(ll, c("a", "b", "c"), compute = FALSE)
+  expect_null(off$loo)
+  expect_equal(off$status$loo_status, "not_computed")
+})
+
+
+test_that("a forced model runs no gate and identical fits are shared", {
   dir <- tempfile("simforce")
   dir.create(dir)
   on.exit(unlink(dir, recursive = TRUE))
@@ -215,7 +363,6 @@ test_that("a forced model runs no gate and a finished task clears its leftovers"
     })
   task <- simulation_tasks(cell, 1, simulation_method("HIER", family = "burr", model = "hier"),
                            list(hier = "h", shared = "s"), dir)[[1]]
-  file.create(paste0(task$output_file, c(".partial", ".prev")))
   res <- .run_simulation_task(task)
   expect_equal(res$status, "fitted")
   expect_equal(res$fingerprint, task$fingerprint)
@@ -223,7 +370,7 @@ test_that("a forced model runs no gate and a finished task clears its leftovers"
   expect_true(is.na(res$diagnostics$burr_fallback))
   expect_equal(seen$model, "h")
   expect_true(all(seen$summary_type %in% c(1L, 3L, 4L)))
-  expect_false(any(file.exists(paste0(task$output_file, c(".partial", ".prev")))))
+  expect_equal(res$diagnostics$loo_status, "failed")
 
   expect_false(is.null(res$fit_key))
   expect_true(is.na(res$diagnostics$copied_from))

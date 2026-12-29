@@ -162,7 +162,7 @@ simulation_design_pool <- function(corpus = NULL) {
     pool[[p]] <- data.frame(pathogen = p, dataset = names(corpus[[p]]),
                             type = as.integer(sd$summary_type), n = as.integer(sd$n_obs))
     for (d in corpus[[p]][sd$summary_type == 5L]) {
-      if (.is_group_range(d$freq_lower, d$freq_upper, d$freq_count)) next
+      if (dataset_format_group(d) == "S") next
       widths[[length(widths) + 1L]] <- rep(d$freq_upper - d$freq_lower, d$freq_count)
     }
   }

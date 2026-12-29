@@ -18,7 +18,10 @@
 .SIM_BARRIER_END <- 4.5
 
 # Result classes that 'retry_errors' runs again.
-.SIM_RETRY <- c("error", "timeout", "partial", "corrupt")
+.SIM_RETRY <- c("error", "timeout", "partial", "corrupt", "filter_error")
+
+# Classes of a result that holds a scored fit.
+.SIM_SCORED <- c("fitted", "budget_stop", "partial")
 
 # One row of point estimate and central intervals from per-draw values.
 .sim_summarise_draws <- function(x, levels = .SIM_LEVELS) {
@@ -230,6 +233,8 @@ compile_original_model <- function() {
   }
   if (is.null(r$status)) return("corrupt")
   if (r$status == "skipped") return("gate_skip")
+  # "filter_failed" is the status written before the two cases were told apart
+  if (r$status %in% c("filter_error", "filter_failed")) return("filter_error")
   if (r$status != "fitted") return("no_fit")
   d <- r$diagnostics
   if (isTRUE(d$timed_out)) return("partial")
@@ -264,14 +269,70 @@ compile_original_model <- function() {
 }
 
 # Pointwise LOO of a fit, one row per study, for stacking across the fits of
-# one replicate. NULL if it cannot be computed.
-.sim_loo <- function(fit, dataset_names) {
+# one replicate, with a one-row status that says why it may be missing.
+.sim_loo <- function(fit, dataset_names, compute = TRUE) {
+  n <- length(dataset_names)
+  status <- function(status, error = NA_character_, k = numeric(0)) {
+    data.frame(loo_status = status, loo_error = error, loo_n_expected = n, loo_n_observed = length(k),
+               loo_max_pareto_k = if (length(k) > 0L) max(k) else NA_real_,
+               loo_n_bad_k = if (length(k) > 0L) sum(k > 0.7) else NA_integer_, stringsAsFactors = FALSE)
+  }
+  if (!compute) return(list(loo = NULL, status = status("not_computed")))
   tryCatch({
     ll <- .study_log_lik(rstan::extract(fit, "log_lik")$log_lik, dataset_names)
     lo <- suppressWarnings(loo::loo(ll))
-    data.frame(dataset = dataset_names, elpd_loo = unname(lo$pointwise[, "elpd_loo"]),
-               pareto_k = unname(lo$diagnostics$pareto_k), stringsAsFactors = FALSE)
-  }, error = function(e) NULL)
+    k <- unname(lo$diagnostics$pareto_k)
+    if (nrow(lo$pointwise) != n) stop("LOO has ", nrow(lo$pointwise), " terms for ", n, " studies")
+    list(loo = data.frame(dataset = dataset_names, elpd_loo = unname(lo$pointwise[, "elpd_loo"]),
+                          pareto_k = k, stringsAsFactors = FALSE),
+         status = status(if (any(k > 0.7)) "high_k" else "ok", k = k))
+  }, error = function(e) list(loo = NULL, status = status("failed", conditionMessage(e))))
+}
+
+# Is result `a` a better scored fit than `b`? Converged first, then the fit
+# that got further up the ladder, then the smaller Rhat.
+.sim_better <- function(a, b) {
+  key <- function(r) {
+    d <- r$diagnostics
+    if (is.null(d$tiers_tried) || is.null(d$max_rhat)) return(NA_real_)
+    c(isTRUE(d$converged), d$tiers_tried, -d$max_rhat)
+  }
+  ka <- key(a); kb <- key(b)
+  if (length(ka) != 3L || anyNA(ka)) return(FALSE)
+  if (length(kb) != 3L || anyNA(kb)) return(TRUE)
+  d <- (ka - kb)[ka != kb]
+  length(d) > 0L && d[1] > 0
+}
+
+# A scored result of this task's design in `file`, or NULL.
+.sim_scored_result <- function(file, fingerprint) {
+  if (!file.exists(file)) return(NULL)
+  r <- .read_rds_safe(file)
+  if (.sim_result_class(r) %in% .SIM_SCORED && identical(r$fingerprint, fingerprint)) r else NULL
+}
+
+# Before a rerun, the stored scored fit becomes the backup. A failure marker
+# never replaces a backup.
+.sim_keep_backup <- function(task) {
+  if (is.null(.sim_scored_result(task$output_file, task$fingerprint))) return(invisible(FALSE))
+  file.copy(task$output_file, paste0(task$output_file, ".prev"), overwrite = TRUE)
+}
+
+# After a run, the backup goes once the new result is on disk and at least as
+# good. A cut-off fit that is worse than the backup gives way to it. After a
+# failure the backup stays.
+.sim_settle_backup <- function(task) {
+  prev_file <- paste0(task$output_file, ".prev")
+  new <- .read_rds_safe(task$output_file)
+  class <- .sim_result_class(new)
+  if (class %in% c("error", "timeout", "corrupt", "filter_error")) return(invisible(class))
+  unlink(paste0(task$output_file, ".partial"))
+  prev <- .sim_scored_result(prev_file, task$fingerprint)
+  if (class == "partial" && !is.null(prev) && .sim_better(prev, new)) {
+    .save_rds_atomic(prev, task$output_file)
+  }
+  unlink(prev_file)
+  invisible(class)
 }
 
 # A finished result of the same replicate and cell whose fit has the same key,
@@ -303,9 +364,12 @@ compile_original_model <- function() {
 
   if (method$filter) {
     filtered <- production_filter(datasets, task$models$hier, seed = task$seed, verbose = FALSE)
-    if (is.null(filtered$datasets) || length(filtered$datasets) == 0L) {
-      return(.sim_no_fit(task, "filter_failed"))
+    # failed checks are an error to retry, an empty list is a result
+    if (length(filtered$failed) > 0L || is.null(filtered$datasets)) {
+      return(.sim_no_fit(task, "filter_error",
+                         reason = paste("checks failed for", paste(filtered$failed, collapse = ", "))))
     }
+    if (length(filtered$datasets) == 0L) return(.sim_no_fit(task, "filtered_empty"))
     datasets <- filtered$datasets
   }
 
@@ -338,13 +402,13 @@ compile_original_model <- function() {
     twin$diagnostics$total_secs <- as.numeric(Sys.time() - t0, units = "secs")
     twin$method <- method$name
     twin$fingerprint <- task$fingerprint
-    unlink(paste0(task$output_file, c(".partial", ".prev")))
     return(twin)
   }
   score <- function(res, timed_out = FALSE) {
     scored <- evaluate_fit(res$fit, task$family, truth, probs = task$probs, seed = task$seed,
                            summary_type = if (model_used != "orig") stan_data$summary_type)
-    scored$diagnostics <- cbind(scored$diagnostics, data.frame(
+    loo <- .sim_loo(res$fit, names(datasets), compute = model_used != "orig")
+    scored$diagnostics <- cbind(scored$diagnostics, loo$status, data.frame(
       converged = res$converged, tier = res$tier_label, tiers_tried = nrow(res$tiers_tried),
       stopped = if (is.null(res$stopped)) NA_character_ else res$stopped, timed_out = timed_out,
       model = model_used, copied_from = NA_character_, burr_fallback = plan$burr_fallback,
@@ -353,7 +417,7 @@ compile_original_model <- function() {
       total_secs = as.numeric(Sys.time() - t0, units = "secs")))
     c(list(cell = task$cell$name, replicate = task$replicate, method = method$name,
            family = task$family, fingerprint = task$fingerprint, fit_key = fit_key, status = "fitted",
-           loo = if (model_used != "orig") .sim_loo(res$fit, names(datasets))), scored)
+           loo = loo$loo), scored)
   }
   # An unconverged tier is scored and kept, in case a later tier is cut off.
   # The fit stops early enough to leave time for scoring, net of the checks.
@@ -363,9 +427,8 @@ compile_original_model <- function() {
     time_budget_secs = task$timeout_secs - .SIM_SCORE_SECS - as.numeric(Sys.time() - t0, units = "secs"),
     first_tier = .SIM_FIRST_TIER,
     on_tier = function(best) .save_rds_atomic(score(best, timed_out = TRUE), partial_file))
-  out <- score(res)
-  unlink(c(partial_file, paste0(task$output_file, ".prev")))
-  out
+  # leftovers are cleared by run_simulation_tasks() once the result is stored
+  score(res)
 }
 
 #' Task list for the simulation study
@@ -387,8 +450,9 @@ compile_original_model <- function() {
 #' @param out_dir Folder for the result files.
 #' @param probs Probabilities of the scored quantiles.
 #' @param timeout_secs Time limit of one task.
-#' @param retry_errors Rerun tasks that ended in an error or a timeout,
-#'   including fits cut off by the time limit and scored at an earlier tier.
+#' @param retry_errors Rerun tasks that ended in an error, a timeout or failed
+#'   checks of the filter, and fits cut off by the time limit and scored at an
+#'   earlier tier.
 #'
 #' @return A list of tasks, with the manifest of all tasks of the call,
 #'   stored or not, as attribute `"manifest"`.
@@ -412,12 +476,15 @@ simulation_tasks <- function(cells, replicates, methods, models, out_dir,
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
   model_ids <- vapply(models[needed], .sim_model_id, character(1))
+  # the models a method can reach, so that other methods do not change its fingerprint
+  reach <- function(m) switch(m$model, plan = c("hier", "shared"), m$model)
   tasks <- list(); manifest <- list(); foreign <- character(0)
   for (cl in cells) {
     truth <- true_population_quantiles(cl, probs)
     for (m in methods) {
       family <- if (is.null(m$family)) names(.SIM_DIST)[cl$dist_type] else m$family
-      fingerprint <- .sim_fingerprint(cl, m, family, probs, model_ids)
+      own_ids <- model_ids[union(if (m$filter || m$model == "plan") c("hier", "shared"), reach(m))]
+      fingerprint <- .sim_fingerprint(cl, m, family, probs, own_ids)
       labels <- sprintf("%s__%s__r%04d", cl$name, m$name, replicates)
       manifest[[length(manifest) + 1L]] <- data.frame(
         label = labels, cell = cl$name, method = m$name, replicate = as.integer(replicates), family = family,
@@ -457,8 +524,8 @@ simulation_tasks <- function(cells, replicates, methods, models, out_dir,
 #'
 #' Runs the tasks of [simulation_tasks()] through [fit_corpus_parallel()], one
 #' task per core with its chains in sequence, so no chain workers are spawned.
-#' A stored result that is run again is kept as `.prev` until the new one is
-#' written.
+#' A stored scored fit that is run again is kept as `.prev` until a result at
+#' least as good is on disk, and stays the fallback after a failed rerun.
 #'
 #' @param tasks Tasks from [simulation_tasks()].
 #' @param reserve_cores Cores left free.
@@ -468,13 +535,13 @@ simulation_tasks <- function(cells, replicates, methods, models, out_dir,
 run_simulation_tasks <- function(tasks, reserve_cores = 4) {
   if (length(tasks) == 0L) return(invisible(character(0)))
   # the pool deletes a task's old result before it starts
-  for (f in vapply(tasks, `[[`, character(1), "output_file")) {
-    if (file.exists(f)) file.copy(f, paste0(f, ".prev"), overwrite = TRUE)
-  }
+  for (t in tasks) .sim_keep_backup(t)
   old <- options(mc.cores = 1L)
   on.exit(options(old), add = TRUE)
-  fit_corpus_parallel(tasks, chains_per_fit = 1, reserve_cores = reserve_cores,
-                      task_timeout_secs = max(vapply(tasks, `[[`, numeric(1), "timeout_secs")))
+  files <- fit_corpus_parallel(tasks, chains_per_fit = 1, reserve_cores = reserve_cores,
+                               task_timeout_secs = max(vapply(tasks, `[[`, numeric(1), "timeout_secs")))
+  for (t in tasks) .sim_settle_backup(t)
+  invisible(files)
 }
 
 # Row-binds data frames whose columns differ, filling the gaps with NA.
@@ -502,8 +569,10 @@ run_simulation_tasks <- function(tasks, reserve_cores = 4) {
 #'
 #' @return A list of data frames. `runs` has one row per task of the manifest
 #'   with its `class` (`"fitted"`, `"budget_stop"`, `"partial"`, `"gate_skip"`,
-#'   `"no_fit"`, `"error"`, `"timeout"`, `"corrupt"`, `"incompatible"` or
-#'   `"missing"`). `estimates` and `hyper` hold the scored fits, with `class`
+#'   `"no_fit"`, `"filter_error"`, `"error"`, `"timeout"`, `"corrupt"`,
+#'   `"incompatible"` or `"missing"`), the `status` the task stored (which
+#'   tells `"no_datasets"` from `"filtered_empty"`) and `last_failure` when a
+#'   backup stands in for a failed rerun. `estimates` and `hyper` hold the scored fits, with `class`
 #'   and `converged`, and `loo` their pointwise LOO per study, for stacking.
 #'   `extra` lists result files outside the manifest.
 #' @export
@@ -519,17 +588,20 @@ collect_simulation_results <- function(out_dir, manifest = NULL) {
   read <- function(i) {
     m <- manifest[i, ]
     file <- file.path(out_dir, paste0(m$label, ".rds"))
-    if (!file.exists(file)) return(list(class = "missing"))
-    r <- .read_rds_safe(file)
-    class <- .sim_result_class(r)
-    # a failed rerun falls back on the result it was meant to replace
-    if (class %in% c("error", "timeout", "corrupt") && file.exists(paste0(file, ".prev"))) {
-      prev <- .read_rds_safe(paste0(file, ".prev"))
-      if (identical(prev$fingerprint, m$fingerprint)) {
+    r <- if (file.exists(file)) .read_rds_safe(file) else NULL
+    class <- if (is.null(r)) "missing" else .sim_result_class(r)
+    # a failed or lost rerun falls back on the scored fit it was meant to replace
+    last_failure <- NA_character_
+    if (class %in% c("missing", "error", "timeout", "corrupt", "filter_error")) {
+      prev <- .sim_scored_result(paste0(file, ".prev"), m$fingerprint)
+      if (!is.null(prev)) {
+        last_failure <- if (!is.null(r$error)) r$error else class
         r <- prev
         class <- .sim_result_class(r)
       }
     }
+    if (class == "missing") return(list(class = class))
+    r$last_failure <- last_failure
     if (!class %in% c("error", "timeout", "corrupt")) {
       same <- identical(r$cell, m$cell) && identical(r$method, m$method) &&
         isTRUE(r$replicate == m$replicate)
@@ -539,7 +611,7 @@ collect_simulation_results <- function(out_dir, manifest = NULL) {
   }
   res <- lapply(seq_len(nrow(manifest)), read)
   class <- vapply(res, `[[`, character(1), "class")
-  scored <- class %in% c("fitted", "budget_stop", "partial")
+  scored <- class %in% .SIM_SCORED
   part <- function(name) .rbind_fill(lapply(which(scored), function(i) {
     if (is.null(res[[i]][[name]])) return(NULL)
     cbind(manifest[i, ids], class = class[i], converged = isTRUE(res[[i]]$diagnostics$converged),
@@ -549,7 +621,8 @@ collect_simulation_results <- function(out_dir, manifest = NULL) {
     r <- res[[i]]
     extra <- if (scored[i]) r$diagnostics else
       data.frame(reason = if (!is.null(r$reason)) r$reason else if (!is.null(r$error)) r$error else NA_character_)
-    cbind(manifest[i, ids], class = class[i], extra, row.names = NULL)
+    cbind(manifest[i, ids], class = class[i], status = if (is.null(r$status)) NA_character_ else r$status,
+          last_failure = if (is.null(r$last_failure)) NA_character_ else r$last_failure, extra, row.names = NULL)
   }))
   list(estimates = part("estimates"), hyper = part("hyper"), loo = part("loo"), runs = runs,
        extra = setdiff(stored, manifest$label))

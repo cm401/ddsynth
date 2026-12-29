@@ -31,8 +31,9 @@ if a method uses it.}
 
 \item{timeout_secs}{Time limit of one task.}
 
-\item{retry_errors}{Rerun tasks that ended in an error or a timeout,
-including fits cut off by the time limit and scored at an earlier tier.}
+\item{retry_errors}{Rerun tasks that ended in an error, a timeout or failed
+checks of the filter, and fits cut off by the time limit and scored at an
+earlier tier.}
 }
 \value{
 A list of tasks, with the manifest of all tasks of the call,

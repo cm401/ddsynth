@@ -17,6 +17,6 @@ Invisibly, the paths of the result files.
 \description{
 Runs the tasks of \code{\link[=simulation_tasks]{simulation_tasks()}} through \code{\link[=fit_corpus_parallel]{fit_corpus_parallel()}}, one
 task per core with its chains in sequence, so no chain workers are spawned.
-A stored result that is run again is kept as \code{.prev} until the new one is
-written.
+A stored scored fit that is run again is kept as \code{.prev} until a result at
+least as good is on disk, and stays the fallback after a failed rerun.
 }

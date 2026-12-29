@@ -15,8 +15,10 @@ attribute of \code{\link[=simulation_tasks]{simulation_tasks()}}. Defaults to \c
 \value{
 A list of data frames. \code{runs} has one row per task of the manifest
 with its \code{class} (\code{"fitted"}, \code{"budget_stop"}, \code{"partial"}, \code{"gate_skip"},
-\code{"no_fit"}, \code{"error"}, \code{"timeout"}, \code{"corrupt"}, \code{"incompatible"} or
-\code{"missing"}). \code{estimates} and \code{hyper} hold the scored fits, with \code{class}
+\code{"no_fit"}, \code{"filter_error"}, \code{"error"}, \code{"timeout"}, \code{"corrupt"},
+\code{"incompatible"} or \code{"missing"}), the \code{status} the task stored (which
+tells \code{"no_datasets"} from \code{"filtered_empty"}) and \code{last_failure} when a
+backup stands in for a failed rerun. \code{estimates} and \code{hyper} hold the scored fits, with \code{class}
 and \code{converged}, and \code{loo} their pointwise LOO per study, for stacking.
 \code{extra} lists result files outside the manifest.
 }
