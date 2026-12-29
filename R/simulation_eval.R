@@ -66,7 +66,8 @@
   phi_d <- sims[["phi_d"]]
   if (is.null(phi_d)) return(mean(sims[["kappa"]] * sims[["phi"]] < .SIM_BARRIER_END))
   if (ncol(phi_d) != length(summary_type)) stop("'summary_type' does not match the fit.", call. = FALSE)
-  kc <- sims[["kappa"]] * phi_d[, summary_type == 3L, drop = FALSE]
+  # extract() returns kappa as a one-dimensional array
+  kc <- as.vector(sims[["kappa"]]) * phi_d[, summary_type == 3L, drop = FALSE]
   mean(apply(kc, 1L, min) < .SIM_BARRIER_END)
 }
 

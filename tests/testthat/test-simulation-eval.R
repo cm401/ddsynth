@@ -233,7 +233,8 @@ test_that("a forced model runs no gate and a finished task clears its leftovers"
 })
 
 test_that("the Burr XII barrier diagnostic follows the studies the penalty acts on", {
-  sims <- list(kappa = c(2, 2, 2), phi0 = c(3, 3, 3),
+  # kappa as rstan::extract() returns it
+  sims <- list(kappa = array(c(2, 2, 2)), phi0 = array(c(3, 3, 3)),
                phi_d = cbind(c(2.1, 3, 3), c(1, 1, 1), c(2.5, 2.2, 3)))
   type <- c(3L, 1L, 3L)
   # population product is 6, the type 3 studies fall below 4.5 in two draws
