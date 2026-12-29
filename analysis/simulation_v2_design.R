@@ -11,7 +11,7 @@ SIM_FAMILIES <- list(
   GA = list(dist = "gamma",     phi0 = 5.0,  omega = 0),
   BM = list(dist = "burr",      phi0 = 5.0,  omega = 0.3, kappa = 2.2),
   BH = list(dist = "burr",      phi0 = 2.5,  omega = 0.3, kappa = 1.4),
-  GG = list(dist = "gengamma",  phi0 = 0.17, omega = 0.3, kappa = 0.74)
+  GG = list(dist = "gengamma",  phi0 = 0.30, omega = 0.3, kappa = 0.5)
 )
 
 # The design pool is read from two files, so that a change of the corpus does
@@ -66,8 +66,8 @@ sim_core_design <- function() {
   add <- function(...) out[[length(out) + 1L]] <<- entry(...)
 
   # A-D, number of studies. Gamma only at D = 5 and 11. The generalised gamma
-  # gate rarely passes above 5 studies, so GG has no D = 25 cell, and at
-  # D = 11 PROD records the gate rate and GG-NOGATE fits with the gate off.
+  # gate rarely passes above 5 studies, so GG has no D = 25 cell. At D = 5 and
+  # 11 PROD records the gate rate and GG-NOGATE fits with the gate off.
   for (D in c(1L, 3L, 5L, 25L)) {
     fams <- setdiff(all_fams, c(if (D != 5L) "GA", if (D == 25L) "GG"))
     add("A-D", cells(fams, paste0("D", D), D = D), list(PROD), 100L)
@@ -76,7 +76,8 @@ sim_core_design <- function() {
   is_gg <- vapply(base, function(cl) cl$dist == "gengamma", logical(1))
   add("A-D", base[!is_gg], list(PROD, FILT), 200L)
   add("A-D", base[is_gg], list(PROD), 200L)
-  add("GG", base[is_gg], list(simulation_method("GG-NOGATE", gg_gate = FALSE)), 50L)
+  add("GG", c(base[is_gg], cells("GG", "D5", D = 5L)),
+      list(simulation_method("GG-NOGATE", gg_gate = FALSE)), 50L)
 
   # M1, each family fitted to every family's base cell. GG as fitted family
   # is the PROD fit of the GG cell only.
@@ -137,13 +138,18 @@ sim_core_design <- function() {
 
 # Tasks of the design, with at most `max_R` replicates per cell.
 sim_core_tasks <- function(design, models, out_dir, max_R = Inf, timeout_secs = 45 * 60,
-                           retry_errors = FALSE) {
+                           retry_errors = FALSE, gg_timeout_secs = 60 * 60) {
   tasks <- list(); manifest <- NULL
   for (e in design) {
     new <- simulation_tasks(e$cells, seq_len(min(e$R, max_R)), e$methods, models, out_dir,
                             timeout_secs = timeout_secs, retry_errors = retry_errors)
     manifest <- rbind(manifest, attr(new, "manifest"))
-    tasks <- c(tasks, lapply(new, function(t) { t$block <- e$block; t }))
+    tasks <- c(tasks, lapply(new, function(t) {
+      t$block <- e$block
+      # generalised gamma fits are the slowest
+      if (t$family == "gengamma") t$timeout_secs <- max(timeout_secs, gg_timeout_secs)
+      t
+    }))
   }
   # one cell and method can sit in two blocks (base cells), so keep the first
   tasks <- tasks[!duplicated(vapply(tasks, `[[`, character(1), "label"))]
