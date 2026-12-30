@@ -193,3 +193,21 @@ test_that("a skip marker is current only while its family is on the forced list"
   expect_false(.result_is_current(gate, ds))
   expect_false(.result_is_current(forced, list(a = list(n = 6)), force_skip = TRUE))
 })
+
+test_that("temporary files of a finished child are removed, and only those", {
+  t0 <- Sys.time()
+  mk <- function(name) { f <- file.path(tempdir(), name); file.create(f); f }
+  own <- mk("file1abcdeadbeef.so"); own2 <- mk("file1abc00")
+  longer <- mk("file1abcd1234.so")       # child 0x1abcd is still running
+  other <- mk("file2abc1234.so")
+  old <- mk("file1abc9999"); Sys.setFileTime(old, t0 - 3600)
+  on.exit(unlink(c(own, own2, longer, other, old)))
+  .clean_child_temp(as.character(0x1abc), t0, running = as.character(c(0x1abc, 0x1abcd, 0x2abc)))
+  expect_false(any(file.exists(c(own2))))
+  expect_true(all(file.exists(c(longer, other, old))))
+  # the name of the first file also starts with the longer id, so it is kept
+  expect_true(file.exists(own))
+  .clean_child_temp(as.character(0x1abc), t0, running = character(0))
+  expect_false(file.exists(own))
+  expect_true(file.exists(old))
+})

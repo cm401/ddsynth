@@ -3459,6 +3459,21 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
            error = function(e) list(error = paste("unreadable result file:", conditionMessage(e))))
 }
 
+# Removes the temporary files a finished child left in the session folder it
+# shares with the pool, e.g. the copy of the model's shared object that each
+# fit writes. tempfile() names start with the process id in hex.
+.clean_child_temp <- function(pid, started, running = character(0)) {
+  hex <- function(p) sprintf("%x", as.integer(p))
+  files <- list.files(tempdir(), pattern = paste0("^file", hex(pid)), full.names = TRUE)
+  # a running child with a longer id can share this prefix
+  for (p in setdiff(running, pid)) {
+    if (nchar(hex(p)) > nchar(hex(pid))) files <- files[!startsWith(basename(files), paste0("file", hex(p)))]
+  }
+  files <- files[file.mtime(files) >= started - 5]
+  unlink(files)
+  invisible(length(files))
+}
+
 # Can a stored fit (or skip marker) be reused for these datasets and prior
 # overrides? Failed fits are only reusable when `retry_failed` is FALSE. A
 # forced skip holds only while it is still forced, and overrides a stored fit.
@@ -3701,6 +3716,7 @@ fit_corpus_parallel <- function(tasks, chains_per_fit = 4, reserve_cores = 4,
   # timeout) identically: bookkeeping, on_complete, and refilling the slot.
   finish_task <- function(pid, result) {
     task <- in_flight[[pid]]
+    .clean_child_temp(pid, started_at[[pid]], names(in_flight))
     in_flight[[pid]]  <<- NULL
     started_at[[pid]] <<- NULL
     n_done <<- n_done + 1L
