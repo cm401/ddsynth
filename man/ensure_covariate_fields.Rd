@@ -15,6 +15,6 @@ The same list with all these fields present.
 \description{
 The Stan models require the covariate fields and \code{tau_half_normal_scale},
 which \code{stan_data} saved by earlier versions does not have. This adds the
-defaults (no covariates, normal prior on \code{log_tau}) and leaves existing
-values alone.
+values such data was built with (no covariates, normal prior on \code{log_tau})
+and leaves existing values alone.
 }

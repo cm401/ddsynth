@@ -359,7 +359,7 @@ compute_pathogen_exceedance_table <- function(all_results, model_weights = NULL,
 #' @export
 compute_sensitivity_table <- function(all_results, model_weights = NULL,
                                       analyses = c("with_sensitivity", "filtered_by_family",
-                                                   "tau_half_normal"),
+                                                   "tau_half_normal", "tau_lognormal"),
                                       rhat_threshold = 1.05, n_draws = 4000L) {
   if (is.null(model_weights)) model_weights <- compute_pathogen_model_bayes_factors(all_results)
 
@@ -719,9 +719,9 @@ dataset_format_group <- function(d) {
 #'   Currently unused; reserved for future extension. Defaults to `0`.
 #' @param custom_priors Named list of prior overrides. Any values not supplied
 #'   fall back to distribution-appropriate defaults (see Details). Recognised
-#'   names: `mu0_sd`, `log_tau_mean`, `log_tau_sd`, `tau_half_normal_scale`
-#'   (if positive, a half-normal prior on `tau` with that scale replaces the
-#'   normal prior on `log_tau`), `log_phi_mean`,
+#'   names: `mu0_sd`, `tau_half_normal_scale` (scale of the half-normal prior
+#'   on `tau`, default 1), `log_tau_mean` and `log_tau_sd` (a normal prior on
+#'   `log_tau`, used when either is given or the scale is 0), `log_phi_mean`,
 #'   `log_phi_sd`, `log_omega_mean`, `log_omega_sd`. `log_phi_mean`/`log_phi_sd`
 #'   are the prior for `log_phi0` (population-mean dispersion);
 #'   `log_omega_mean`/`log_omega_sd` are the prior for `log_omega`, the
@@ -821,7 +821,7 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
     mu0_sd        = 1.0,
     log_tau_mean  = 0.2,
     log_tau_sd    = 0.5,
-    tau_half_normal_scale = 0,
+    tau_half_normal_scale = .tau_prior_scale(custom_priors),
     log_phi_mean  = dist_defaults$log_phi_mean,
     log_phi_sd    = dist_defaults$log_phi_sd,
     # Between-study SD of log dispersion (log_phi_d), analogous to log_tau
@@ -840,7 +840,7 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
 
   # User-supplied values in custom_priors override defaults; anything not
   # supplied falls back to the distribution-appropriate default above.
-  custom_priors <- modifyList(defaults, custom_priors)
+  custom_priors <- modifyList(defaults, Filter(Negate(is.null), custom_priors))
 
   n_datasets <- length(datasets)
 
@@ -1255,12 +1255,37 @@ prepare_stan_data_from_datasets <- function(datasets, dist_type = 1,
   x
 }
 
+# Default scale of the half-normal prior on tau (POINT2_SIMULATION_DESIGN.md
+# section 13).
+.TAU_HALF_NORMAL_DEFAULT <- 1
+
+# Scale the prior overrides ask for. Zero, the normal prior on log_tau, when
+# only that prior's mean or SD is given.
+.tau_prior_scale <- function(custom_priors = NULL) {
+  hn <- custom_priors$tau_half_normal_scale
+  log_normal <- any(c("log_tau_mean", "log_tau_sd") %in% names(custom_priors))
+  if (is.null(hn)) return(if (log_normal) 0 else .TAU_HALF_NORMAL_DEFAULT)
+  if (!is.numeric(hn) || length(hn) != 1L || !is.finite(hn) || hn < 0) {
+    stop("`tau_half_normal_scale` must be a single finite number, zero or positive.", call. = FALSE)
+  }
+  if (hn > 0 && log_normal) {
+    stop("Give either `tau_half_normal_scale` or `log_tau_mean` and `log_tau_sd`, not both.", call. = FALSE)
+  }
+  hn
+}
+
+# Centre of the tau prior on the log scale, for starting values.
+.log_tau_centre <- function(stan_data) {
+  hn <- stan_data$tau_half_normal_scale
+  if (!is.null(hn) && hn > 0) log(stats::qnorm(0.75) * hn) else stan_data$log_tau_mean
+}
+
 #' Add empty covariate fields to an existing `stan_data`
 #'
 #' The Stan models require the covariate fields and `tau_half_normal_scale`,
 #' which `stan_data` saved by earlier versions does not have. This adds the
-#' defaults (no covariates, normal prior on `log_tau`) and leaves existing
-#' values alone.
+#' values such data was built with (no covariates, normal prior on `log_tau`)
+#' and leaves existing values alone.
 #'
 #' @param stan_data A Stan data list.
 #' @return The same list with all these fields present.
@@ -2141,7 +2166,7 @@ gamma_shared_phi_reliable <- function(datasets, stan_model, n_starts = 20,
   # gave spurious optimiser failures on this model.
   init_fun <- function() list(
     mu0       = stats::rnorm(1, stan_data$mu0_mean, 1),
-    log_tau   = stats::rnorm(1, stan_data$log_tau_mean, 1),
+    log_tau   = stats::rnorm(1, .log_tau_centre(stan_data), 1),
     log_phi   = stats::rnorm(1, stan_data$log_phi_mean, 1),
     log_kappa = stats::rnorm(1, 0, 1),
     loc_d_raw = as.array(stats::rnorm(stan_data$n_datasets, 0, 1))
@@ -2399,7 +2424,7 @@ pre_inference_checks <- function(datasets,
   # phi_val is evaluated at phi_d[d] == phi0 for every dataset (no
   # between-study deviation), i.e. the population-mean surface.
   mu0_init          <- stan_data$mu0_mean
-  log_tau_init      <- stan_data$log_tau_mean
+  log_tau_init      <- .log_tau_centre(stan_data)
   log_kappa_init    <- stan_data$log_kappa_mean
   loc_d_raw_init    <- rep(0, stan_data$n_datasets)
   log_phi_d_raw_init <- rep(0, stan_data$n_datasets)
@@ -3165,7 +3190,7 @@ make_stan_init_fn <- function(stan_data) {
   function() {
     list(
       mu0           = stan_data$mu0_mean,
-      log_tau       = stan_data$log_tau_mean,
+      log_tau       = .log_tau_centre(stan_data),
       log_phi0      = stan_data$log_phi_mean,
       log_phi       = stan_data$log_phi_mean,  # shared-phi models only
       log_omega     = stan_data$log_omega_mean,
@@ -3491,11 +3516,13 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
   }
   if (is.null(result$fit)) return(FALSE)
   if (isTRUE(result$timed_out) && retry_failed) return(FALSE)
-  if (!is.null(result$fit)) {
-    for (p in names(custom_priors)) {
-      if (!isTRUE(all.equal(result$stan_data[[p]], custom_priors[[p]]))) return(FALSE)
-    }
+  # a fit stored without the scale was made under the normal prior on log_tau
+  stored <- result$stan_data
+  if (is.null(stored$tau_half_normal_scale)) stored$tau_half_normal_scale <- 0
+  for (p in names(custom_priors)) {
+    if (!isTRUE(all.equal(stored[[p]], custom_priors[[p]]))) return(FALSE)
   }
+  if (!isTRUE(all.equal(stored$tau_half_normal_scale, .tau_prior_scale(custom_priors)))) return(FALSE)
   identical(result$datasets, datasets)
 }
 
@@ -3555,7 +3582,7 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
 
 # Raise this whenever a rule in pre_inference_checks() changes, so that results
 # cached under the old rule are not reused.
-.CHECKS_VERSION <- 4L
+.CHECKS_VERSION <- 5L
 
 # Do cached pre_inference_checks() results belong to these input datasets?
 # Results without a mom_consistency table come from a check that failed. With

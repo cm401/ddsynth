@@ -12,7 +12,7 @@
 
 # Part of every task fingerprint. Raise it when the R code for generation,
 # priors, fitting or scoring changes, which the fingerprint cannot see.
-.SIM_VERSION <- 1L
+.SIM_VERSION <- 2L
 
 # Upper end of the Burr XII moment penalty in the Stan models (kappa * phi).
 .SIM_BARRIER_END <- 4.5

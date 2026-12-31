@@ -28,3 +28,12 @@ test_that("covariate terms are present in all Stan files", {
     expect_equal(has("gamma_disp ~ normal(0, gamma_disp_sd);"), !shared, info = basename(f))
   }
 })
+
+test_that("every model puts the half-normal prior on tau with its Jacobian", {
+  files <- list.files(system.file("stan", package = "ddsynth"), "\\.stan$", full.names = TRUE)
+  for (f in files) {
+    code <- gsub("\\s+", " ", paste(sub("//.*$", "", readLines(f)), collapse = " "))
+    expect_true(grepl("if (tau_half_normal_scale > 0) { tau ~ normal(0, tau_half_normal_scale); target += log_tau; } else { log_tau ~ normal(log_tau_mean, log_tau_sd); }",
+                      code, fixed = TRUE), info = basename(f))
+  }
+})

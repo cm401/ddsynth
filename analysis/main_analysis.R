@@ -11,8 +11,10 @@
 #       own filtered list, only where that differs from (b)
 #   (d) "with_sensitivity", a sensitivity analysis: (b) plus the pathogen's
 #       entries in datasets_sensitivity, only where it has any
-#   (e) "tau_half_normal", a sensitivity analysis: (b) with a half-normal prior
-#       on tau (scale TAU_HALF_NORMAL_SCALE)
+#   (e) "tau_half_normal" and "tau_lognormal", sensitivity analyses that fit
+#       (b) with a tighter half-normal prior on tau (scale
+#       TAU_HALF_NORMAL_SCALE) and with the normal prior on log tau of the
+#       submitted analysis
 #   (f) Any subgroup analyses defined in `subgroup_config` below
 #
 # Each of these is fitted with up to five parametric distributions (log-normal,
@@ -82,7 +84,8 @@ options(mc.cores = parallel::detectCores())
 SEED        <- 123
 RHAT_TARGET <- 1.05
 
-# Scale of the half-normal prior on tau in the "tau_half_normal" analysis.
+# Scale of the half-normal prior on tau in the "tau_half_normal" analysis. The
+# headline uses the package default, a scale of 1.
 TAU_HALF_NORMAL_SCALE <- 0.5
 
 # Hard requirement, not a tuning default: leave this many cores free so the
@@ -487,10 +490,12 @@ for (pathogen in names(pathogen_registry)) {
     message("  'with_sensitivity': adds ", paste(setdiff(names(with_sens), names(common)), collapse = ", "), ".")
   }
 
-  # Prior sensitivity analysis, the headline data under a half-normal prior on tau
+  # Prior sensitivity analyses, the headline data under two other priors on tau
   if (!is.null(common)) {
     analyses[["tau_half_normal"]] <- list(datasets = common,
       custom_priors = list(tau_half_normal_scale = TAU_HALF_NORMAL_SCALE))
+    analyses[["tau_lognormal"]] <- list(datasets = common,
+      custom_priors = list(tau_half_normal_scale = 0))
   }
 
   # Subgroup analyses, always built from the current corpus

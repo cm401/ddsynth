@@ -19,7 +19,7 @@ test_that("missing and truncated files are read as errors", {
 })
 
 test_that("stored results are reused only for the same data and without errors", {
-  ok <- list(fit = 1, datasets = ds)
+  ok <- list(fit = 1, datasets = ds, stan_data = list(tau_half_normal_scale = 1))
   changed <- ds; changed$a$median <- 6
   expect_true(.result_is_current(ok, ds))
   expect_false(.result_is_current(ok, changed))
@@ -32,7 +32,7 @@ test_that("stored results are reused only for the same data and without errors",
 })
 
 test_that("stored results and checks can be tied to the Stan model version", {
-  ok <- list(fit = 1, datasets = ds, model_md5 = "new")
+  ok <- list(fit = 1, datasets = ds, model_md5 = "new", stan_data = list(tau_half_normal_scale = 1))
   expect_true(.result_is_current(ok, ds, model_md5 = c("new", "other")))
   expect_false(.result_is_current(ok, ds, model_md5 = "newer"))
   expect_false(.result_is_current(list(fit = 1, datasets = ds), ds, model_md5 = "new"))
@@ -174,6 +174,15 @@ test_that("a stored fit is not reused when a prior override has changed", {
   expect_false(.result_is_current(ok, ds, custom_priors = list(tau_half_normal_scale = 0.3)))
   expect_false(.result_is_current(list(fit = 1, datasets = ds), ds,
                                   custom_priors = list(tau_half_normal_scale = 0.5)))
+  # a fit stored under the earlier default prior, with or without the field
+  expect_false(.result_is_current(list(fit = 1, datasets = ds, stan_data = list(tau_half_normal_scale = 0)), ds))
+  expect_false(.result_is_current(list(fit = 1, datasets = ds, stan_data = list(n_datasets = 1)), ds))
+  expect_false(.result_is_current(list(fit = 1, datasets = ds), ds))
+  expect_true(.result_is_current(list(fit = 1, datasets = ds, stan_data = list(n_datasets = 1)), ds,
+                                 custom_priors = list(tau_half_normal_scale = 0)))
+  expect_true(.result_is_current(list(fit = 1, datasets = ds, stan_data = list(tau_half_normal_scale = 1)), ds))
+  expect_true(.result_is_current(list(fit = 1, datasets = ds, stan_data = list(tau_half_normal_scale = 0)), ds,
+                                 custom_priors = list(tau_half_normal_scale = 0)))
 })
 
 test_that("a skip marker is current only while its family is on the forced list", {

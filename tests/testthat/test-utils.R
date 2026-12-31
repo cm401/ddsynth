@@ -50,7 +50,7 @@ test_that("make_stan_init_fn initialises parameters from stan_data", {
   )
   init <- make_stan_init_fn(sd)()
   expect_equal(init$mu0,       sd$mu0_mean)
-  expect_equal(init$log_tau,   sd$log_tau_mean)
+  expect_equal(init$log_tau,   log(qnorm(0.75) * sd$tau_half_normal_scale))
   expect_equal(init$log_phi0,  sd$log_phi_mean)
   expect_equal(init$log_omega, sd$log_omega_mean)
   expect_equal(init$log_kappa, sd$log_kappa_mean)

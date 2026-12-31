@@ -65,9 +65,9 @@ Currently unused; reserved for future extension. Defaults to \code{0}.}
 
 \item{custom_priors}{Named list of prior overrides. Any values not supplied
 fall back to distribution-appropriate defaults (see Details). Recognised
-names: \code{mu0_sd}, \code{log_tau_mean}, \code{log_tau_sd}, \code{tau_half_normal_scale}
-(if positive, a half-normal prior on \code{tau} with that scale replaces the
-normal prior on \code{log_tau}), \code{log_phi_mean},
+names: \code{mu0_sd}, \code{tau_half_normal_scale} (scale of the half-normal prior
+on \code{tau}, default 1), \code{log_tau_mean} and \code{log_tau_sd} (a normal prior on
+\code{log_tau}, used when either is given or the scale is 0), \code{log_phi_mean},
 \code{log_phi_sd}, \code{log_omega_mean}, \code{log_omega_sd}. \code{log_phi_mean}/\code{log_phi_sd}
 are the prior for \code{log_phi0} (population-mean dispersion);
 \code{log_omega_mean}/\code{log_omega_sd} are the prior for \code{log_omega}, the

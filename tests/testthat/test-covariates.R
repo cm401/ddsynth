@@ -73,9 +73,27 @@ test_that("the simulation generator emits the covariate fields", {
   expect_true(all(cov_fields %in% names(sim$obs_data)))
 })
 
-test_that("the half-normal tau prior is off by default and set through custom_priors", {
-  expect_equal(prep()$tau_half_normal_scale, 0)
+test_that("the tau prior is half-normal with scale 1 unless custom_priors says otherwise", {
+  expect_equal(prep()$tau_half_normal_scale, 1)
   expect_equal(prep(custom_priors = list(tau_half_normal_scale = 0.5))$tau_half_normal_scale, 0.5)
+  expect_equal(prep(custom_priors = list(tau_half_normal_scale = 0))$tau_half_normal_scale, 0)
+  # asking for the normal prior on log_tau by its mean or SD switches to it
+  expect_equal(prep(custom_priors = list(log_tau_mean = -1))$tau_half_normal_scale, 0)
+  expect_equal(prep(custom_priors = list(log_tau_sd = 0.3))$tau_half_normal_scale, 0)
+  both <- prep(custom_priors = list(log_tau_mean = -1, log_tau_sd = 0.3, tau_half_normal_scale = 0))
+  expect_equal(c(both$tau_half_normal_scale, both$log_tau_mean, both$log_tau_sd), c(0, -1, 0.3))
+  # contradictory or invalid requests fail
+  expect_error(prep(custom_priors = list(tau_half_normal_scale = 0.5, log_tau_mean = -1)), "not both")
+  expect_error(prep(custom_priors = list(tau_half_normal_scale = -1)), "zero or positive")
+  expect_equal(prep(custom_priors = list(tau_half_normal_scale = NULL))$tau_half_normal_scale, 1)
+  expect_error(prep(custom_priors = list(tau_half_normal_scale = Inf)), "zero or positive")
+  # stan_data stored before the field existed was fitted with the normal prior
   old <- prep(); old$tau_half_normal_scale <- NULL
   expect_equal(ensure_covariate_fields(old)$tau_half_normal_scale, 0)
+})
+
+test_that("starting values for log_tau sit at the centre of the prior in use", {
+  expect_equal(.log_tau_centre(list(tau_half_normal_scale = 1, log_tau_mean = 0.2)), log(qnorm(0.75)))
+  expect_equal(.log_tau_centre(list(tau_half_normal_scale = 0, log_tau_mean = 0.2)), 0.2)
+  expect_equal(.log_tau_centre(list(log_tau_mean = 0.2)), 0.2)
 })
