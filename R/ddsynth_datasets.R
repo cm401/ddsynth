@@ -85,7 +85,13 @@ datasets_Nipah <- list(
     list(country = 'India', source = "Harit (2006), Indian J Med Res 123:553-560, PMID: 16783047")),
   # Sequenced cases 2012 to 2023, 35 of 38 from raw date palm sap. Table 4,
   # overall column, five of 38 values missing.
-  d9 = list(median = 8.0, Q1 = 5.0, Q3 = 11.0, n = 33, subgroup = 'Bangladesh', country = 'Bangladesh', source = "Satter (2025), doi: 10.1016/j.ijid.2025.108010")
+  d9 = list(median = 8.0, Q1 = 5.0, Q3 = 11.0, n = 33, subgroup = 'Bangladesh', country = 'Bangladesh', source = "Satter (2025), doi: 10.1016/j.ijid.2025.108010"),
+  d10 = list(  # Kozhikode 2023, hospital contacts of the primary case on 29 August
+    freq_value = c(8, 10, 13),
+    freq_count = c(1,  1,  1),
+    country = 'India',
+    source = "Anoop Kumar (2024), doi: 10.1002/jmv.29559"
+  )
 )
 
 
@@ -203,6 +209,13 @@ datasets_Lassa <- list(           # Lassa Fever
     format_group = "I",   # six people with one shared window, not a reported range
     country = "Guinea",
     source = "Annibaldis (2026), doi: 10.1093/infdis/jiag229"
+  ),
+  d7 = list(  # theatre and emergency staff, index case seen and operated on 28 December 2017.
+              # One delay is stated, three come from the onset dates in the text.
+    freq_value = c( 6,  8, 12),
+    freq_count = c( 2,  1,  1),
+    country = "Nigeria",
+    source = "Dan-Nwafor (2019), doi: 10.1016/j.ijid.2019.03.030"
   )
 )
 
@@ -282,7 +295,10 @@ datasets_SARS <- list(            # Severe Acute Respiratory Syndrome (SARS-CoV-
     subgroup = "Canada", 
     country = "Canada", 
     source     = "Dwosh (2003), PMID: 12771070"
-  )
+  ),
+  # Table 1, Europe row. The other rows of the table repeat studies held here.
+  d23 = list(median = 7.0, min = 5.0, max = 10.0, n = 5, subgroup = "Europe", country = "Mixed",
+             source = "WHO (2003), WHO/CDS/CSR/GAR/2003.11")
 )
 
 
@@ -410,7 +426,16 @@ datasets_Measles <- list(         # Measles
     freq_count = c( 2,  2,  6,  2,  6,  4,  3,  3),
     country = 'Japan',
     source = "Kobayashi (2026), doi: 10.3389/fpubh.2026.1813637"
-  )
+  ),
+  d15 = list(  # passengers of one flight in February 2024, flight to first symptom
+    freq_value = c( 7,  8, 10, 12, 14, 20),
+    freq_count = c( 1,  2,  2,  2,  1,  1),
+    country = 'Japan',
+    source = "Tanaka (2025), doi: 10.1016/j.vaccine.2024.126652"
+  ),
+  # high school 1985, rash of the index case on 15 April to rash. Median read from Figure 1.
+  d16 = list(median = 12, min = 9, max = 18, n = 69, country = 'USA',
+             source = "Chen (1989), doi: 10.1093/oxfordjournals.aje.a115106")
 )
 
 
@@ -490,6 +515,31 @@ datasets_Mpox <- list(            # Mpox
     subgroup = 'IIb',
     country = 'Netherlands',
     source     = "Miura (2022), doi: 10.2807/1560-7917.ES.2022.27.24.2200448"
+  ),
+  d20 = list(  # piercing or tattoo at one parlour to lymphadenopathy. Values from the
+               # supplement through the Ponce (2024) repository, they give the printed median 7 and IQR 6 to 9.
+    freq_value = c( 3,  5,  6,  7,  8,  9, 10, 13, 18),
+    freq_count = c( 1,  2,  2,  6,  3,  4,  1,  1,  1),
+    subgroup = 'IIb',
+    country = 'Spain',
+    source     = "Viedma-Martinez (2023), doi: 10.1056/NEJMc2210823"
+  ),
+  d21 = list(  # Indiana 2003, exposure and onset dates of Table 2. Case 9, negative on
+               # every test, is left out.
+    freq_lower = c( 8,  3,  4,  1, 10, 14),
+    freq_upper = c( 8,  8,  9, 11, 15, 14),
+    freq_count = c( 1,  1,  1,  3,  1,  1),
+    subgroup = 'IIa',
+    country = 'USA',
+    source     = "Kile (2005), doi: 10.1001/archpedi.159.11.1022"
+  ),
+  d22 = list(  # Wisconsin 2003. Four dated exposures, seven bounded above only.
+    freq_lower = c( 3,  5,  9, 11,  0,  0,  0,  0,  0,  0,  0),
+    freq_upper = c( 3,  5,  9, 11,  4, 10, 13, 15, 20, 22, 24),
+    freq_count = rep(1, 11),
+    subgroup = 'IIa',
+    country = 'USA',
+    source     = "Reed (2004), doi: 10.1056/NEJMoa032299"
   )
 )
 
@@ -786,6 +836,15 @@ datasets_CCHF_extended <- list(  # this includes approximations
     country = 'Turkey',
     source = "Celikbas (2014), doi: 10.3201/eid2003.131353",
     subgroup = "nosocomial"
+  ),
+  d13 = list(  # Table 1, days of contact with the index case to onset. Two visitors
+               # with two contact days each and two staff with one.
+    freq_lower = c(7, 5, 5, 6),
+    freq_upper = c(9, 6, 5, 6),
+    freq_count = c(1, 1, 1, 1),
+    country = 'Turkey',
+    source = "Yildirmak (2016), doi: 10.1007/s15010-016-0923-x",
+    subgroup = "nosocomial"
   )
 )
 
@@ -1057,7 +1116,8 @@ datasets_COVID_19 <- list(
   d65 = list( median = 2,    min = 1,   max = 7,     n = 93,   source = "Ma (2024), doi: 10.3389/fpubh.2024.1358577",                     country = "China",       subgroup = "Omicron" ),
   d66 = list( median = 5,    Q1 = 3,    Q3 = 7,      n = 65,   source = "Ma (2022), doi: 10.1016/j.ijid.2022.01.034",                     country = "China",       subgroup = "Delta" ),      # first positive test for the few without symptoms
   d67 = list( median = 6,    min = 1,   max = 14,    n = 27,   source = "Qiu (2020), doi: 10.1002/jmv.25975",                             country = "China",       subgroup = "Wildtype" ),   # local cases only, values from the preprint
-  d68 = list( median = 6,    Q1 = 3,    Q3 = 10,     n = 84,   source = "Samrah (2021), doi: 10.2147/JMDH.S302891",                       country = "Jordan",      subgroup = "Wildtype" )
+  d68 = list( median = 6,    Q1 = 3,    Q3 = 10,     n = 84,   source = "Samrah (2021), doi: 10.2147/JMDH.S302891",                       country = "Jordan",      subgroup = "Wildtype" ),
+  d69 = list( median = 5,    Q1 = 3,    Q3 = 8,      n = 100,  source = "Shiel (2021), doi: 10.1111/imj.15445",                           country = "Australia",   subgroup = "Wildtype" )   # from the earliest contact with a proven case
 )
 
 
@@ -1654,6 +1714,21 @@ datasets_typhoid <- list(
     country = "UK",
     subgroup = 'Experimental',
     source = "Jin (2017), doi: 10.1016/S0140-6736(17)32149-9"
+  ),
+
+  d24 = list(  # hotel breakfast of 13 June 1989 to onset of fever, guests, Figure 1.
+               # The employee and the bar at 37 days (probably the secondary case) are left out.
+    freq_value = c( 5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 31),
+    freq_count = c( 1,  2,  1,  6,  3,  1,  1,  1,  4,  2,  8,  4,  7,  5,  2,  5,  2,  2,  1,  3,  1,  2,  1,  1),
+    country = "USA",
+    subgroup = 'Catered meal',
+    source = "Birkhead (1993), doi: 10.1093/infdis/167.5.1228"
+  ),
+  d25 = list(    # Time to diagnosis in the group challenged for the first time, 12 of 19 diagnosed
+    median = 6.2,    min = 5.0,    max = 10.1,    n = 12,
+    country = "UK",
+    subgroup = 'Experimental',
+    source = "Gibani (2020), doi: 10.1371/journal.pntd.0008783"
   )
 )
 
@@ -1737,6 +1812,7 @@ datasets_Smallpox <- list(
   pooled          = "pooled public cases that may repeat cases held elsewhere",
   several_exposures = "most cases have several exposure dates and no single delay",
   exposure_doubt  = "the reported delays put the assumed exposure in doubt",
+  exposure_unstated = "the day of exposure is assumed, not reported",
   overlap         = "cases may repeat cases held in another entry"
 )
 
@@ -1817,7 +1893,16 @@ datasets_sensitivity <- list(
     s7 = list(mean = 4.08, sd = 2.18, n = 13, subgroup = "China", country = "China", sensitivity = 'several_exposures',
               note = "Jilin", source = "Cai (2006), doi: 10.1093/aje/kwj034"),
     s8 = list(mean = 3.75, sd = 1.77, n =  2, subgroup = "China", country = "China", sensitivity = 'several_exposures',
-              note = "Hubei. The Fujian row (1 case, 4 days) is left out", source = "Cai (2006), doi: 10.1093/aje/kwj034")
+              note = "Hubei. The Fujian row (1 case, 4 days) is left out", source = "Cai (2006), doi: 10.1093/aje/kwj034"),
+    s9 = list(freq_lower = c(13, 12, 0,  4,  5), freq_upper = c(20, 19, 7, 11, 12),
+              freq_count = c( 1,  1, 1,  2,  1), subgroup = "Hong Kong", country = "Hong Kong",
+              sensitivity = 'selected',
+              note = "Family cluster reported for its long delays. Windows from onset to admission of the source, by date subtraction",
+              source = "Chan (2004), PMID: 15626956"),
+    s10 = list(median = 4.0, min = 1.0, max = 12.0, n = 70, subgroup = "China", country = "China",
+              sensitivity = 'overlap',
+              note = "Table 1, Guangdong row. The source of the cases is not given and they may be those of d1",
+              source = "WHO (2003), WHO/CDS/CSR/GAR/2003.11, Guangdong")
   ),
   COVID_19 = list(
     s1 = list(median = 5.6, min = 1.35, max = 13.04, n = 19, country = "Vietnam",
@@ -1831,13 +1916,36 @@ datasets_sensitivity <- list(
     s3 = list(median = 4, Q1 = 2, Q3 = 7, n = 291, country = "China",
               subgroup = "Wildtype", sensitivity = 'last_exposure',
               note = "Hospitalised cases to 29 January 2020. Counted from the latest exposure date where exposure was continuous",
-              source = "Guan (2020), doi: 10.1056/NEJMoa2002032")
+              source = "Guan (2020), doi: 10.1056/NEJMoa2002032"),
+    # 181 public case reports as analysed by the authors (their rules for missing
+    # bounds, exposure from 1 December 2019). Each window runs from onset less
+    # latest exposure to onset less earliest exposure, in whole days.
+    s4 = list(freq_lower = c( 0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+                              0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  2,  2,  2,  2,  2,
+                              2,  2,  2,  3,  3,  3,  3,  3,  3,  3,  3,  3,  3,  4,  4,  4,  4,  5,  5,  5,  5,  6,  6,  6,  7,  8, 11),
+              freq_upper = c( 4,  5,  6,  7,  8,  9, 10, 12, 14, 16, 17, 20, 22, 35, 36, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52,
+                             53, 54, 55, 56, 57, 59, 60, 61, 62, 82,  5,  8, 16, 50, 51, 53, 54, 55, 56, 57, 59, 65,  5,  6,  8, 52, 55,
+                             56, 57, 58,  6,  7,  8, 15, 47, 48, 50, 53, 55, 56,  7,  9, 49, 54,  7, 55, 56, 59, 45, 51, 52, 49, 46, 34),
+              freq_count = c( 1,  5,  8,  2,  2,  4,  2,  2,  1,  1,  1,  1,  1,  1,  1,  6,  2,  2,  2,  3,  2,  3,  1,  3,  7,  7,  9,
+                              2, 16,  3,  4,  7,  1,  3,  3,  1,  1,  2,  1,  1,  1,  1,  4,  2,  1,  4,  1,  1,  1,  1,  1,  1,  2,  1,
+                              3,  2,  1,  1,  1,  1,  1,  1,  1,  1,  2,  1,  1,  1,  2,  1,  1,  1,  2,  2,  1,  1,  1,  1,  1,  1,  1),
+              country = "Mixed", subgroup = "Wildtype", sensitivity = 'pooled',
+              note = "Publicly reported cases to February 2020, 86 detected in China. 132 have no stated start of exposure",
+              source = "Lauer (2020), doi: 10.7326/M20-0504")
   ),
   Measles = list(
     s1 = list(freq_value = c(3, 5, 12, 17), freq_count = c(1, 1, 2, 2), country = "Lebanon",
               sensitivity = 'exposure_doubt',
               note = "Health care workers, mostly vaccinated, exposure to rash. Delays of 3 and 5 days are too short for the stated exposure",
-              source = "Zmerli (2021), doi: 10.1016/j.infpip.2020.100105")
+              source = "Zmerli (2021), doi: 10.1016/j.infpip.2020.100105"),
+    s2 = list(freq_value = c(9, 12, 13, 17), freq_count = rep(1, 4), country = "Japan",
+              sensitivity = 'exposure_unstated',
+              note = "Contacts of the index case of d15 on the ground. Delays are the authors', exposure dates are not given",
+              source = "Tanaka (2025), doi: 10.1016/j.vaccine.2024.126652, Figure 1, contacts off the flight"),
+    s3 = list(freq_value = c(8, 9, 10, 11, 12, 13, 14), freq_count = c(2, 3, 2, 6, 4, 3, 2),
+              country = "Finland", sensitivity = 'exposure_unstated',
+              note = "School cases of 1989 read from Figure 2, days since the onset of the index case. Onset is the day the person came down with measles",
+              source = "Paunio (1998), doi: 10.1093/oxfordjournals.aje.a009588")
   ),
   Flu = list(
     s1 = list(median = 1.6, min = 0.4, max = 4.2, n = 79, country = "China",
@@ -1852,5 +1960,18 @@ datasets_sensitivity <- list(
               subgroup = "H1N1", sensitivity = 'overlap',
               note = "Train outbreak, June 2009, one exposure date. Quarantined in the same months as the cases in d7",
               source = "Cui (2011), doi: 10.2188/jea.JE20100119")
+  ),
+  Mpox = list(
+    s1 = list(freq_lower = c(10, 5), freq_upper = c(10, 10), freq_count = c(1, 1),
+              country = "DRC", subgroup = 'I', sensitivity = 'strain',
+              note = "Zaire 1983, contact to fever in patients 4 and 5. The other three have no dated contact",
+              source = "Jezek (1986), doi: 10.1093/oxfordjournals.aje.a114328")
+  ),
+  Smallpox = list(
+    s1 = list(freq_value = c(8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19),
+              freq_count = c(1, 7, 14,  9,  9,  8,  6,  2,  2,  1,  1),
+              country = "Mixed", sensitivity = 'overlap',
+              note = "Importations into Europe 1950 to 1971, cases with a contact of one day, Figure 1. Source outbreaks are not listed and may be in d3 to d5. Twelve cases are variola minor",
+              source = "Mack (1972), doi: 10.1093/infdis/125.2.161")
   )
 )

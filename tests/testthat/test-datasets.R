@@ -32,12 +32,12 @@
 }
 
 # ---------------------------------------------------------------------------
-# datasets_Nipah (9 entries)
+# datasets_Nipah (10 entries)
 # ---------------------------------------------------------------------------
 
-test_that("datasets_Nipah is a named list with 9 entries", {
+test_that("datasets_Nipah is a named list with 10 entries", {
   expect_type(datasets_Nipah, "list")
-  expect_equal(length(datasets_Nipah), 9L)
+  expect_equal(length(datasets_Nipah), 10L)
 })
 
 test_that("every datasets_Nipah entry has a recognised summary-stat format", {
@@ -45,7 +45,7 @@ test_that("every datasets_Nipah entry has a recognised summary-stat format", {
 })
 
 test_that("datasets_Nipah round-trips through prepare_stan_data_from_datasets", {
-  .round_trip(datasets_Nipah, 9L, "datasets_Nipah")
+  .round_trip(datasets_Nipah, 10L, "datasets_Nipah")
 })
 
 # ---------------------------------------------------------------------------
@@ -83,12 +83,12 @@ test_that("datasets_EVD round-trips through prepare_stan_data_from_datasets", {
 })
 
 # ---------------------------------------------------------------------------
-# datasets_SARS (17 entries)
+# datasets_SARS (18 entries)
 # ---------------------------------------------------------------------------
 
-test_that("datasets_SARS is a named list with 17 entries", {
+test_that("datasets_SARS is a named list with 18 entries", {
   expect_type(datasets_SARS, "list")
-  expect_equal(length(datasets_SARS), 17L)
+  expect_equal(length(datasets_SARS), 18L)
 })
 
 test_that("every datasets_SARS entry has a recognised summary-stat format", {
@@ -96,7 +96,7 @@ test_that("every datasets_SARS entry has a recognised summary-stat format", {
 })
 
 test_that("datasets_SARS round-trips through prepare_stan_data_from_datasets", {
-  .round_trip(datasets_SARS, 17L, "datasets_SARS")
+  .round_trip(datasets_SARS, 18L, "datasets_SARS")
 })
 
 # ---------------------------------------------------------------------------
@@ -117,12 +117,12 @@ test_that("datasets_MERS round-trips through prepare_stan_data_from_datasets", {
 })
 
 # ---------------------------------------------------------------------------
-# datasets_Lassa (6 entry)
+# datasets_Lassa (7 entries)
 # ---------------------------------------------------------------------------
 
-test_that("datasets_Lassa is a named list with 6 entry", {
+test_that("datasets_Lassa is a named list with 7 entries", {
   expect_type(datasets_Lassa, "list")
-  expect_equal(length(datasets_Lassa), 6L)
+  expect_equal(length(datasets_Lassa), 7L)
 })
 
 test_that("every datasets_Lassa entry has a recognised summary-stat format", {
@@ -130,16 +130,16 @@ test_that("every datasets_Lassa entry has a recognised summary-stat format", {
 })
 
 test_that("datasets_Lassa round-trips through prepare_stan_data_from_datasets", {
-  .round_trip(datasets_Lassa, 6L, "datasets_Lassa")
+  .round_trip(datasets_Lassa, 7L, "datasets_Lassa")
 })
 
 # ---------------------------------------------------------------------------
-# datasets_Measles (14 entries)
+# datasets_Measles (16 entries)
 # ---------------------------------------------------------------------------
 
-test_that("datasets_Measles is a named list with 14 entries", {
+test_that("datasets_Measles is a named list with 16 entries", {
   expect_type(datasets_Measles, "list")
-  expect_equal(length(datasets_Measles), 14L)
+  expect_equal(length(datasets_Measles), 16L)
 })
 
 test_that("every datasets_Measles entry has a recognised summary-stat format", {
@@ -147,16 +147,16 @@ test_that("every datasets_Measles entry has a recognised summary-stat format", {
 })
 
 test_that("datasets_Measles round-trips through prepare_stan_data_from_datasets", {
-  .round_trip(datasets_Measles, 14L, "datasets_Measles")
+  .round_trip(datasets_Measles, 16L, "datasets_Measles")
 })
 
 # ---------------------------------------------------------------------------
-# datasets_Mpox (19 entries)
+# datasets_Mpox (22 entries)
 # ---------------------------------------------------------------------------
 
-test_that("datasets_Mpox is a named list with 19 entries", {
+test_that("datasets_Mpox is a named list with 22 entries", {
   expect_type(datasets_Mpox, "list")
-  expect_equal(length(datasets_Mpox), 19L)
+  expect_equal(length(datasets_Mpox), 22L)
 })
 
 test_that("every datasets_Mpox entry has a recognised summary-stat format", {
@@ -164,7 +164,7 @@ test_that("every datasets_Mpox entry has a recognised summary-stat format", {
 })
 
 test_that("datasets_Mpox round-trips through prepare_stan_data_from_datasets", {
-  .round_trip(datasets_Mpox, 19L, "datasets_Mpox")
+  .round_trip(datasets_Mpox, 22L, "datasets_Mpox")
 })
 
 # ---------------------------------------------------------------------------
@@ -219,12 +219,12 @@ test_that("datasets_CCHF round-trips through prepare_stan_data_from_datasets", {
 })
 
 # ---------------------------------------------------------------------------
-# datasets_COVID_19 (68 entries)
+# datasets_COVID_19 (69 entries)
 # ---------------------------------------------------------------------------
 
-test_that("datasets_COVID_19 is a named list with 68 entries", {
+test_that("datasets_COVID_19 is a named list with 69 entries", {
   expect_type(datasets_COVID_19, "list")
-  expect_equal(length(datasets_COVID_19), 68L)
+  expect_equal(length(datasets_COVID_19), 69L)
 })
 
 test_that("every datasets_COVID_19 entry has a recognised summary-stat format", {
@@ -232,7 +232,7 @@ test_that("every datasets_COVID_19 entry has a recognised summary-stat format", 
 })
 
 test_that("datasets_COVID_19 round-trips through prepare_stan_data_from_datasets", {
-  .round_trip(datasets_COVID_19, 68L, "datasets_COVID_19")
+  .round_trip(datasets_COVID_19, 69L, "datasets_COVID_19")
 })
 
 # ---------------------------------------------------------------------------
@@ -287,12 +287,12 @@ test_that("datasets_flu round-trips through prepare_stan_data_from_datasets", {
 })
 
 # ---------------------------------------------------------------------------
-# datasets_typhoid (20 entries)
+# datasets_typhoid (22 entries)
 # ---------------------------------------------------------------------------
 
-test_that("datasets_typhoid is a named list with 20 entries", {
+test_that("datasets_typhoid is a named list with 22 entries", {
   expect_type(datasets_typhoid, "list")
-  expect_equal(length(datasets_typhoid), 20L)
+  expect_equal(length(datasets_typhoid), 22L)
 })
 
 test_that("every datasets_typhoid entry has a recognised summary-stat format", {
@@ -300,7 +300,7 @@ test_that("every datasets_typhoid entry has a recognised summary-stat format", {
 })
 
 test_that("datasets_typhoid round-trips through prepare_stan_data_from_datasets", {
-  .round_trip(datasets_typhoid, 20L, "datasets_typhoid")
+  .round_trip(datasets_typhoid, 22L, "datasets_typhoid")
 })
 
 # ---------------------------------------------------------------------------
@@ -384,8 +384,8 @@ test_that("Nipah line lists hold the published cases", {
   n <- vapply(datasets_Nipah[c("d5", "d6", "d8")], function(d) sum(d$freq_count), numeric(1))
   expect_equal(unname(n), c(20, 33, 42))
   sd <- prepare_stan_data_from_datasets(datasets_Nipah)
-  expect_equal(sum(sd$n_obs), 179)
-  expect_equal(as.integer(sd$summary_type), c(1L, 1L, 4L, 1L, 6L, 6L, 4L, 6L, 2L))
+  expect_equal(sum(sd$n_obs), 182)
+  expect_equal(as.integer(sd$summary_type), c(1L, 1L, 4L, 1L, 6L, 6L, 4L, 6L, 2L, 4L))
   expect_true(all(sd$resolution == 1))   # half-day window edges are not a finer resolution
   # single-day exposures in Figure S1 give the delays of Figure S2
   single <- function(d) (d$event_lower - d$expo_lower)[d$expo_lower == d$expo_upper]
