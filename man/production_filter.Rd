@@ -41,5 +41,5 @@ checks failed), \code{by_family} (each family's own list and checks) and
 \description{
 Runs \code{\link[=pre_inference_checks]{pre_inference_checks()}} with \code{filter = TRUE} for each family and keeps
 the datasets that every family keeps. Generalised gamma is checked last, and
-only where it would be fitted to the datasets the other families keep.
+only where the datasets the other families keep pass \code{\link[=should_attempt_gg]{should_attempt_gg()}}.
 }

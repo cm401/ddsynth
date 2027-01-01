@@ -19,8 +19,8 @@
 #
 # Each of these is fitted with up to five parametric distributions (log-normal,
 # gamma, Weibull, Burr, Generalised Gamma), giving 8+ fits per pathogen.
-# The Generalised Gamma is skipped automatically when the identifiability
-# heuristic (should_attempt_gg()) determines the data are insufficient.
+# The Generalised Gamma is always fitted. Each of its results stores the
+# outcome of the identifiability heuristic (should_attempt_gg()) as `gg_gate`.
 #
 # Results are written to `results/main_results.rds` as a nested list:
 #
@@ -285,8 +285,8 @@ for (p in names(subgroup_config)) {
 # Set to "factorised" (default) or "joint" to switch between Stan models.
 #
 # Two models are compiled per STAN_MODEL choice: the hierarchical per-study
-# `phi_d` model (used for lognormal, Weibull, Burr XII, and gengamma when
-# should_attempt_gg() passes), and the pre-point-4 shared-scalar-`phi` model
+# `phi_d` model (used for lognormal, Weibull, Burr XII and gengamma), and
+# the pre-point-4 shared-scalar-`phi` model
 # (used for gamma). See POINT4_LIKELIHOOD_MATHS.md Part E.5: gamma's shape
 # parameter is a concentration-type parameter whose per-study information
 # vanishes as phi grows, creating a genuine hierarchical funnel (not just a
@@ -316,9 +316,7 @@ if (!nzchar(stan_file_shared_phi))
 stan_model_shared_phi <- rstan::stan_model(stan_file_shared_phi)
 
 # Families using the hierarchical phi_d model vs. the shared-scalar-phi model
-# (POINT4_LIKELIHOOD_MATHS.md Part E.5). Gen. gamma is hierarchical whenever
-# it is attempted at all (the should_attempt_gg() gate below already decides
-# whether to attempt it, per Part E.5's "two sequential gates" requirement).
+# (POINT4_LIKELIHOOD_MATHS.md Part E.5). Gen. gamma is always hierarchical.
 HIERARCHICAL_FAMILIES <- c("lognormal", "weibull", "burr", "gengamma")
 SHARED_PHI_FAMILIES    <- c("gamma")
 
@@ -598,7 +596,8 @@ for (pathogen in names(pathogen_registry)) {
         output_file = out_file,
         model_md5   = .model_md5[if (identical(task_stan_model, stan_model)) 1L else 2L],
         checks      = analyses[[analysis_label]]$by_family[[dist_name]]$checks,
-        custom_priors = analyses[[analysis_label]]$custom_priors
+        custom_priors = analyses[[analysis_label]]$custom_priors,
+        gg_gate     = if (dist_name == "gengamma") plan$gg_gate
       )
 
       tasks[[length(tasks) + 1]] <- task

@@ -60,3 +60,18 @@ test_that("unusable fits get no weight", {
   expect_setequal(names(w), c("good", "poor"))
   expect_equal(names(w)[1], "good")
 })
+
+test_that("a generalised gamma fit that failed its gate gets no weight", {
+  local_mocked_bindings(
+    get_sampler_params = function(object, ...) list(cbind(divergent__ = rep(0, 100))),
+    extract = function(object, ...) list(log_lik = object$ll), .package = "rstan")
+  set.seed(1)
+  r <- function(shift, gate = NULL) c(list(max_rhat = 1, datasets = list(x = 1, y = 2, z = 3),
+                                           fit = list(ll = matrix(rnorm(900, shift, 0.05), 100))),
+                                      if (!is.null(gate)) list(gg_gate = gate))
+  weights <- function(gate) suppressWarnings(compute_pathogen_model_bayes_factors(
+    list(P = list(filtered = list(lognormal = r(-1, NA), gengamma = r(0, gate))))))$P
+  expect_equal(names(weights(FALSE)), "lognormal")
+  expect_equal(names(weights(TRUE))[1], "gengamma")
+  expect_equal(names(weights(NULL))[1], "gengamma")
+})

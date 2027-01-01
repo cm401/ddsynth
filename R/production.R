@@ -5,7 +5,7 @@
 #'
 #' Runs [pre_inference_checks()] with `filter = TRUE` for each family and keeps
 #' the datasets that every family keeps. Generalised gamma is checked last, and
-#' only where it would be fitted to the datasets the other families keep.
+#' only where the datasets the other families keep pass [should_attempt_gg()].
 #'
 #' @param datasets Named list of datasets.
 #' @param stan_model Compiled hierarchical model.
@@ -33,7 +33,7 @@ production_filter <- function(datasets, stan_model,
   for (dist_name in families) {
     if (dist_name == "gengamma" &&
         !.gg_checks_needed(datasets, lapply(by_family, `[[`, "datasets"))) {
-      say("\n  Checks for gengamma not needed: it is not fitted to the common datasets.")
+      say("\n  Checks for gengamma not run: the common datasets do not pass its gate.")
       next
     }
 
@@ -80,9 +80,10 @@ production_filter <- function(datasets, stan_model,
 #' Reliability gates and model choice for one fit
 #'
 #' Decides whether a family is fitted to a set of datasets and with which
-#' model. Gamma uses the shared-dispersion model and has no data-based gate.
-#' The other families use the per-study dispersion model, and Burr XII falls
-#' back to the shared model when [burr_phid_reliable()] fails.
+#' model. Gamma uses the shared-dispersion model. The other families use the
+#' per-study dispersion model, and Burr XII falls back to the shared model when
+#' [burr_phid_reliable()] fails. No family is skipped because of its data. The
+#' outcome of [should_attempt_gg()] is returned as a diagnostic.
 #'
 #' @param dist_name Family, one of `"lognormal"`, `"gamma"`, `"weibull"`,
 #'   `"burr"` or `"gengamma"`.
@@ -90,22 +91,20 @@ production_filter <- function(datasets, stan_model,
 #' @param stan_model,stan_model_shared_phi Compiled per-study and shared
 #'   dispersion models.
 #' @param force_skip Skip this fit regardless of the data.
-#' @param gg_gate Apply [should_attempt_gg()] to the generalised gamma.
 #'
-#' @return A list with `skip` (`NULL`, or the name of the gate that failed),
-#'   `stan_model` (the model to use), `shared_phi` and `burr_fallback`.
+#' @return A list with `skip` (`NULL` or `"force_skip"`), `stan_model` (the
+#'   model to use), `shared_phi`, `burr_fallback` and `gg_gate` (does the
+#'   generalised gamma pass [should_attempt_gg()], `NA` for other families).
 #' @export
 production_fit_plan <- function(dist_name, datasets, stan_model, stan_model_shared_phi,
-                                force_skip = FALSE, gg_gate = TRUE) {
+                                force_skip = FALSE) {
   dist_name <- match.arg(dist_name, names(.SIM_DIST))
   plan <- function(skip = NULL, shared = dist_name == "gamma", fallback = FALSE) {
     list(skip = skip, stan_model = if (shared) stan_model_shared_phi else stan_model,
-         shared_phi = shared, burr_fallback = fallback)
+         shared_phi = shared, burr_fallback = fallback,
+         gg_gate = if (dist_name == "gengamma") should_attempt_gg(datasets, verbose = FALSE) else NA)
   }
   if (force_skip) return(plan("force_skip"))
-  if (dist_name == "gengamma" && gg_gate && !should_attempt_gg(datasets, verbose = FALSE)) {
-    return(plan("identifiability_heuristic"))
-  }
   if (dist_name == "burr" && !burr_phid_reliable(datasets, stan_model, verbose = FALSE)) {
     return(plan(shared = TRUE, fallback = TRUE))
   }

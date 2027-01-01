@@ -12,7 +12,7 @@
 
 # Part of every task fingerprint. Raise it when the R code for generation,
 # priors, fitting or scoring changes, which the fingerprint cannot see.
-.SIM_VERSION <- 2L
+.SIM_VERSION <- 4L
 
 # Upper end of the Burr XII moment penalty in the Stan models (kappa * phi).
 .SIM_BARRIER_END <- 4.5
@@ -148,23 +148,18 @@ evaluate_fit <- function(fit, dist_name, truth, probs = c(0.5, 0.95, 0.99),
 #'   `"shared"` force the dispersion model, `"orig"` fits the model of the
 #'   submitted paper ([compile_original_model()]).
 #' @param custom_priors Passed to [prepare_stan_data_from_datasets()].
-#' @param gg_gate `FALSE` fits the generalised gamma without its gate.
 #'
 #' @return A list of class `simulation_method`.
 #' @export
 simulation_method <- function(name = "PROD", family = NULL, subset = c("F", "I", "S"),
                               filter = FALSE, model = c("plan", "hier", "shared", "orig"),
-                              custom_priors = list(), gg_gate = TRUE) {
+                              custom_priors = list()) {
   if (!is.character(name) || length(name) != 1L || !grepl("^[A-Za-z0-9+-]+$", name)) {
     stop("'name' must be one word of letters, digits, '+' or '-'.", call. = FALSE)
   }
   if (!is.null(family)) family <- match.arg(family, names(.SIM_DIST))
-  if (isTRUE(filter) && !isTRUE(gg_gate)) {
-    stop("'filter = TRUE' needs 'gg_gate = TRUE', the dataset checks apply the gate.", call. = FALSE)
-  }
   structure(list(name = name, family = family, subset = match.arg(subset), filter = isTRUE(filter),
-                 model = match.arg(model), custom_priors = custom_priors,
-                 gg_gate = isTRUE(gg_gate)),
+                 model = match.arg(model), custom_priors = custom_priors),
             class = "simulation_method")
 }
 
@@ -373,11 +368,12 @@ compile_original_model <- function() {
     datasets <- filtered$datasets
   }
 
-  # only the production method runs the gates, a forced model has none
+  # only the production method chooses its model, a forced model has no plan
   plan <- if (method$model != "plan") list(burr_fallback = NA, shared_phi = method$model != "hier") else
-    production_fit_plan(task$family, datasets, task$models$hier, task$models$shared,
-                        gg_gate = method$gg_gate)
+    production_fit_plan(task$family, datasets, task$models$hier, task$models$shared)
   if (!is.null(plan$skip)) return(.sim_no_fit(task, "skipped", reason = plan$skip))
+  # generalised gamma gate, recorded and not applied
+  gg_gate <- if (task$family == "gengamma") should_attempt_gg(datasets, verbose = FALSE) else NA
   model_used <- if (method$model != "plan") method$model else if (plan$shared_phi) "shared" else "hier"
   stan_model <- task$models[[model_used]]
 
@@ -398,6 +394,7 @@ compile_original_model <- function() {
   if (!is.null(twin)) {
     twin$diagnostics$copied_from <- twin$method
     twin$diagnostics$burr_fallback <- plan$burr_fallback
+    twin$diagnostics$gg_gate <- gg_gate
     twin$diagnostics$n_subset <- n_subset
     twin$diagnostics$total_secs <- as.numeric(Sys.time() - t0, units = "secs")
     twin$method <- method$name
@@ -409,9 +406,10 @@ compile_original_model <- function() {
                            summary_type = if (model_used != "orig") stan_data$summary_type)
     loo <- .sim_loo(res$fit, names(datasets), compute = model_used != "orig")
     scored$diagnostics <- cbind(scored$diagnostics, loo$status, data.frame(
-      converged = res$converged, tier = res$tier_label, tiers_tried = nrow(res$tiers_tried),
+      converged = res$converged, tier = res$tier_label, tiers_tried = sum(!res$tiers_tried$restart %in% "before"),
       stopped = if (is.null(res$stopped)) NA_character_ else res$stopped, timed_out = timed_out,
-      model = model_used, copied_from = NA_character_, burr_fallback = plan$burr_fallback,
+      restarted = isTRUE(res$restarted),
+      model = model_used, copied_from = NA_character_, burr_fallback = plan$burr_fallback, gg_gate = gg_gate,
       n_subset = n_subset, n_fitted = length(datasets),
       fit_secs = if (is.null(res$runtime_secs)) NA_real_ else res$runtime_secs,
       total_secs = as.numeric(Sys.time() - t0, units = "secs")))

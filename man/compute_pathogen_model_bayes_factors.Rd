@@ -31,7 +31,8 @@ the call fails.  LOO-CV operates entirely on the stored MCMC draws
 
 \strong{Method}: each study is one left-out unit, whatever its format, so a
 study's \code{log_lik} terms are summed before \code{loo::loo()}. Only fits with
-acceptable Rhat and divergences are compared. Weights are stacking weights;
+acceptable Rhat and divergences are compared, and a generalised gamma fit
+whose data failed its identifiability gate is left out. Weights are stacking weights;
 with a single study, or if stacking fails, they are a softmax of the ELPDs
 instead. The \code{"method"} attribute of each entry says which was used.
 }

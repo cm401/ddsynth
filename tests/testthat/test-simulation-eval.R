@@ -36,8 +36,6 @@ test_that("evaluate_fit checks the truth before touching the fit", {
 test_that("simulation_method validates its arguments", {
   m <- simulation_method("I-only", subset = "I", custom_priors = list(tau_half_normal_scale = 0.5))
   expect_s3_class(m, "simulation_method")
-  expect_true(m$gg_gate)
-  expect_false(simulation_method("GG-NOGATE", gg_gate = FALSE)$gg_gate)
   expect_equal(m$subset, "I")
   expect_null(m$family)
   expect_error(simulation_method("a__b"), "one word")
@@ -368,6 +366,7 @@ test_that("a forced model runs no gate and identical fits are shared", {
   expect_equal(res$fingerprint, task$fingerprint)
   expect_equal(res$diagnostics$model, "hier")
   expect_true(is.na(res$diagnostics$burr_fallback))
+  expect_true(is.na(res$diagnostics$gg_gate))
   expect_equal(seen$model, "h")
   expect_true(all(seen$summary_type %in% c(1L, 3L, 4L)))
   expect_equal(res$diagnostics$loo_status, "failed")
@@ -461,6 +460,3 @@ test_that("the original model file is shipped unchanged in its own folder", {
   expect_false(grepl("resolution", code, fixed = TRUE))
 })
 
-test_that("simulation_method() refuses a filtered method without the gate", {
-  expect_error(simulation_method("X", filter = TRUE, gg_gate = FALSE), "gg_gate")
-})

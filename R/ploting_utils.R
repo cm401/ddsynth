@@ -994,6 +994,9 @@ generate_matched_moments_plot <- function(burr_kappas = 2,
   }, error = function(e) FALSE)
 }
 
+# A generalised gamma fit whose data failed the identifiability gate. Such
+# fits are reported but take no part in family weights or the headline choice.
+.gg_gate_failed <- function(result) isFALSE(result$gg_gate)
 
 # Build the CDF panel for one pathogen.
 #
@@ -1232,7 +1235,8 @@ generate_matched_moments_plot <- function(burr_kappas = 2,
 #'
 #' **Method**: each study is one left-out unit, whatever its format, so a
 #' study's `log_lik` terms are summed before `loo::loo()`. Only fits with
-#' acceptable Rhat and divergences are compared. Weights are stacking weights;
+#' acceptable Rhat and divergences are compared, and a generalised gamma fit
+#' whose data failed its identifiability gate is left out. Weights are stacking weights;
 #' with a single study, or if stacking fails, they are a softmax of the ELPDs
 #' instead. The `"method"` attribute of each entry says which was used.
 #'
@@ -1281,7 +1285,7 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
 .pathogen_family_loo_list <- function(dist_results) {
   usable <- Filter(function(nm) {
     r <- dist_results[[nm]]
-    .result_is_usable(r) && !is.null(r$datasets)
+    .result_is_usable(r) && !is.null(r$datasets) && !.gg_gate_failed(r)
   }, names(dist_results))
   if (length(usable) == 0L) return(list())
 

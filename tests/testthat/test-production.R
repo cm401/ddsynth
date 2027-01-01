@@ -26,14 +26,17 @@ test_that("gamma is planned on the shared model with no data-based gate", {
   expect_null(production_fit_plan("gamma", tight, hier, shared)$skip)
 })
 
-test_that("a forced skip and the generalised gamma gate are reported by name", {
+test_that("a forced skip is reported by name and the generalised gamma gate is recorded, not applied", {
   p <- production_fit_plan("gamma", datasets_MVD, hier, shared, force_skip = TRUE)
   expect_identical(p$skip, "force_skip")
   expect_identical(p$stan_model, shared)
   expect_false(should_attempt_gg(datasets_MVD, verbose = FALSE))
-  expect_identical(production_fit_plan("gengamma", datasets_MVD, hier, shared)$skip,
-                   "identifiability_heuristic")
-  expect_null(production_fit_plan("gengamma", datasets_MVD, hier, shared, gg_gate = FALSE)$skip)
+  gg <- production_fit_plan("gengamma", datasets_MVD, hier, shared)
+  expect_null(gg$skip)
+  expect_identical(gg$stan_model, hier)
+  expect_false(gg$gg_gate)
+  expect_true(is.na(production_fit_plan("lognormal", datasets_MVD, hier, shared)$gg_gate))
+  expect_true(is.na(p$gg_gate))
 })
 
 test_that("the filter keeps the datasets every family keeps and reuses cached checks", {
@@ -77,4 +80,16 @@ test_that("seeded draws are reproducible and leave the random stream alone", {
   expect_identical(a, b)
   expect_identical(x, .with_seed(9, stats::rnorm(3)))
   expect_false(identical(x, .with_seed(10, stats::rnorm(3))))
+})
+
+test_that("chains that disagree on a study's dispersion are found against the best chain", {
+  lp <- c(-650, -627, -648, -649)
+  phi <- rbind(c(2.1, 0.55, 3.0), c(2.0, 2.9, 3.1), c(2.2, 0.56, 3.2), c(1.9, 2.8, 0.6))
+  off <- .chains_off_means(lp, phi)
+  expect_equal(off$best, 2L)
+  expect_equal(off$chains, c(1L, 3L, 4L))
+  expect_equal(off$studies, 2:3)
+  expect_length(.chains_off_means(lp, phi, factor = 10)$chains, 0L)
+  expect_length(.chains_off_means(lp, phi * c(1, 1.5, 1, 0.7))$chains, 3L)
+  expect_length(.chains_off_means(c(-1, -2), rbind(c(2, 3), c(2.5, 2.2)))$chains, 0L)
 })

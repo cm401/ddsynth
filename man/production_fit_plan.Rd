@@ -9,8 +9,7 @@ production_fit_plan(
   datasets,
   stan_model,
   stan_model_shared_phi,
-  force_skip = FALSE,
-  gg_gate = TRUE
+  force_skip = FALSE
 )
 }
 \arguments{
@@ -23,16 +22,16 @@ production_fit_plan(
 dispersion models.}
 
 \item{force_skip}{Skip this fit regardless of the data.}
-
-\item{gg_gate}{Apply \code{\link[=should_attempt_gg]{should_attempt_gg()}} to the generalised gamma.}
 }
 \value{
-A list with \code{skip} (\code{NULL}, or the name of the gate that failed),
-\code{stan_model} (the model to use), \code{shared_phi} and \code{burr_fallback}.
+A list with \code{skip} (\code{NULL} or \code{"force_skip"}), \code{stan_model} (the
+model to use), \code{shared_phi}, \code{burr_fallback} and \code{gg_gate} (does the
+generalised gamma pass \code{\link[=should_attempt_gg]{should_attempt_gg()}}, \code{NA} for other families).
 }
 \description{
 Decides whether a family is fitted to a set of datasets and with which
-model. Gamma uses the shared-dispersion model and has no data-based gate.
-The other families use the per-study dispersion model, and Burr XII falls
-back to the shared model when \code{\link[=burr_phid_reliable]{burr_phid_reliable()}} fails.
+model. Gamma uses the shared-dispersion model. The other families use the
+per-study dispersion model, and Burr XII falls back to the shared model when
+\code{\link[=burr_phid_reliable]{burr_phid_reliable()}} fails. No family is skipped because of its data. The
+outcome of \code{\link[=should_attempt_gg]{should_attempt_gg()}} is returned as a diagnostic.
 }

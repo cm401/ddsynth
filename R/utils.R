@@ -3217,6 +3217,40 @@ make_stan_init_fn <- function(stan_data) {
   })
 }
 
+# Chains whose mean dispersion for some study is more than `factor` away from
+# that of the chain with the highest mean log density. NULL without per-study
+# dispersion or with one chain.
+.chains_off <- function(fit, factor = 2) {
+  if (!"phi_d" %in% fit@model_pars || fit@sim$chains < 2L) return(NULL)
+  draws <- rstan::extract(fit, pars = c("lp__", "phi_d"), permuted = FALSE)
+  means <- apply(draws, c(2, 3), mean)
+  .chains_off_means(means[, "lp__"], means[, colnames(means) != "lp__", drop = FALSE], factor)
+}
+
+.chains_off_means <- function(lp, phi, factor = 2) {
+  best <- which.max(lp)
+  off <- abs(log(sweep(phi, 2, phi[best, ], "/"))) > log(factor)
+  off[!is.finite(off)] <- TRUE
+  list(best = best, chains = which(rowSums(off) > 0), studies = which(colSums(off) > 0))
+}
+
+# Starting values for `chains` chains, each a draw of chain `best`. Depends
+# only on `seed` and leaves the RNG state alone.
+.restart_inits <- function(fit, best, chains = 4L, seed = 123) {
+  draws <- rstan::extract(fit, permuted = FALSE, inc_warmup = FALSE)[, best, ]
+  rows <- .with_seed(seed, sample(nrow(draws), chains))
+  pars <- setdiff(fit@model_pars, "lp__")
+  lapply(rows, function(i) {
+    v <- draws[i, ]
+    lapply(stats::setNames(pars, pars), function(p) {
+      dm <- fit@par_dims[[p]]
+      if (length(dm) == 0L) return(unname(v[p]))
+      if (prod(dm) == 0L) return(array(0, dim = dm))
+      array(unname(v[startsWith(names(v), paste0(p, "["))]), dim = dm)
+    })
+  })
+}
+
 #' Fit Stan model to simulated data
 #'
 #' @param sim_data Simulated data from generate_hierarchical_data
@@ -3286,7 +3320,9 @@ fit_model <- function(sim_data, stan_model,
 #'   succeeded, or the last tier tried if none converged), `tier` (integer,
 #'   which tier succeeded or was last attempted), `max_rhat`, `divergences`,
 #'   `converged` (logical), `runtime_secs` (total across all tiers
-#'   attempted), `tiers_tried` (diagnostics and seconds of every tier run) and
+#'   attempted), `tiers_tried` (diagnostics and seconds of every tier run, with
+#'   `restart` marking a fit before or after a restart from the best chain),
+#'   `restarted`, `chains_off` (the chains and studies that set off a restart) and
 #'   `stopped` (`"time budget"` if the ladder ended early, else `NULL`).
 #' @export
 fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
@@ -3343,11 +3379,43 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
     }
     if (is.null(fit)) next
 
-    s <- rstan::summary(fit)$summary
-    max_rhat <- max(s[, "Rhat"], na.rm = TRUE)
-    sp <- rstan::get_sampler_params(fit, inc_warmup = FALSE)
-    div <- sum(sapply(sp, function(x) sum(x[, "divergent__"])))
-    n_draws <- sum(sapply(sp, nrow))
+    assess <- function(fit) {
+      s <- rstan::summary(fit)$summary
+      sp <- rstan::get_sampler_params(fit, inc_warmup = FALSE)
+      div <- sum(sapply(sp, function(x) sum(x[, "divergent__"])))
+      n_draws <- sum(sapply(sp, nrow))
+      list(max_rhat = max(s[, "Rhat"], na.rm = TRUE), div = div, n_draws = n_draws)
+    }
+    a <- assess(fit)
+    restart <- NULL
+    ok <- function(a) is.finite(a$max_rhat) && a$max_rhat < rhat_target && a$div / a$n_draws < 0.01
+    # Chains that disagree on a study's dispersion get one fresh fit of the
+    # tier, started from draws of the best chain (POINT1_LIKELIHOOD_MATHS.md Part N).
+    off <- if (ok(a)) NULL else .chains_off(fit)
+    if (length(off$chains) > 0L) {
+      secs_tier <- elapsed() - t_tier0
+      if (elapsed() + secs_tier > time_budget_secs) {
+        restart <- "no time"
+      } else {
+        if (verbose) message(sprintf("    %d chain(s) disagree on the dispersion of study %s, refitting from the best chain.",
+                                      length(off$chains), paste(off$studies, collapse = ", ")))
+        history[[length(history) + 1L]] <- data.frame(
+          tier = tier$label, max_rhat = a$max_rhat, div_rate = a$div / a$n_draws, secs = secs_tier,
+          restart = "before", stringsAsFactors = FALSE)
+        fit2 <- run_tier(.restart_inits(fit, off$best, tier$chains, seed))
+        if (is.null(fit2)) {
+          restart <- "failed"
+        } else {
+          fit <- fit2
+          a <- assess(fit)
+          restart <- "after"
+          t_tier0 <- t_tier0 + secs_tier
+        }
+      }
+    }
+    max_rhat <- a$max_rhat
+    div <- a$div
+    n_draws <- a$n_draws
     div_rate <- div / n_draws
     # A handful of divergences out of thousands of draws is ordinary HMC
     # noise, not a sign of a bad fit; requiring exactly zero caused endless,
@@ -3362,11 +3430,12 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
                                   max_rhat, div, n_draws, 100 * div_rate, if (converged) "OK" else "escalating"))
 
     result <- list(fit = fit, tier = i, tier_label = tier$label, max_rhat = max_rhat,
-                    divergences = div, div_rate = div_rate, converged = converged)
+                    divergences = div, div_rate = div_rate, converged = converged,
+                    restarted = identical(restart, "after"), chains_off = off)
     last <- list(secs = elapsed() - t_tier0, iter = tier$iter)
     history[[length(history) + 1L]] <- data.frame(
       tier = tier$label, max_rhat = max_rhat, div_rate = div_rate, secs = last$secs,
-      stringsAsFactors = FALSE)
+      restart = if (is.null(restart)) "none" else restart, stringsAsFactors = FALSE)
     if (converged) break
     # Track the best-so-far result (lower max_rhat wins; div_rate breaks ties)
     # so that if no tier converges, we return the least-bad attempt rather
@@ -3545,8 +3614,8 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
   c(headline, sensitivity)
 }
 
-# Are generalised gamma checks needed? Not if the datasets kept by the other
-# families already fail its gate, since it is then not fitted in the headline.
+# Are generalised gamma checks run? Not if the datasets kept by the other
+# families fail its gate. It is then fitted to their common list unchecked.
 .gg_checks_needed <- function(datasets, kept_other) {
   base <- .common_filtered_datasets(datasets, kept_other[setdiff(names(kept_other), "gengamma")])
   is.null(base) || (length(base) > 0L && should_attempt_gg(base, verbose = FALSE))
@@ -3566,18 +3635,18 @@ fit_with_escalation <- function(stan_data, stan_model, rhat_target = 1.05,
 
 # The one set of datasets every family is fitted to in the headline analysis,
 # i.e. those kept by every family's own checks. `kept` is a named list of dataset
-# lists. Generalised gamma only counts if it would be fitted, both before and
+# lists. Generalised gamma only counts if its gate passes, both before and
 # after its own list is applied. NULL if a family that counts has no result.
 .common_filtered_datasets <- function(datasets, kept) {
   common <- function(fams) {
     if (any(vapply(kept[fams], is.null, logical(1)))) return(NULL)
     datasets[Reduce(intersect, lapply(kept[fams], names), names(datasets))]
   }
-  gg_fitted <- function(d) length(d) > 0L && should_attempt_gg(d, verbose = FALSE)
+  gg_counts <- function(d) length(d) > 0L && should_attempt_gg(d, verbose = FALSE)
   base <- common(setdiff(names(kept), "gengamma"))
-  if (!"gengamma" %in% names(kept) || !gg_fitted(base)) return(base)
+  if (!"gengamma" %in% names(kept) || !gg_counts(base)) return(base)
   with_gg <- common(names(kept))
-  if (is.null(with_gg) || gg_fitted(with_gg)) with_gg else base
+  if (is.null(with_gg) || gg_counts(with_gg)) with_gg else base
 }
 
 # Raise this whenever a rule in pre_inference_checks() changes, so that results
@@ -3703,10 +3772,12 @@ fit_corpus_parallel <- function(tasks, chains_per_fit = 4, reserve_cores = 4,
 
     t0 <- Sys.time()
     pack <- function(res, ...) {
-      list(fit = res$fit, stan_data = stan_data, datasets = task$datasets, tier = res$tier_label,
-           max_rhat = res$max_rhat, divergences = res$divergences, converged = res$converged,
-           runtime_secs = as.numeric(Sys.time() - t0, units = "secs"), model_md5 = task$model_md5,
-           tiers_tried = res$tiers_tried, stopped = res$stopped, ...)
+      c(list(fit = res$fit, stan_data = stan_data, datasets = task$datasets, tier = res$tier_label,
+             max_rhat = res$max_rhat, divergences = res$divergences, converged = res$converged,
+             runtime_secs = as.numeric(Sys.time() - t0, units = "secs"), model_md5 = task$model_md5,
+             tiers_tried = res$tiers_tried, stopped = res$stopped, restarted = isTRUE(res$restarted), ...),
+        # generalised gamma gate outcome, where the task carries one
+        if (!is.null(task$gg_gate)) list(gg_gate = task$gg_gate))
     }
     # The best tier so far is kept on disk, so a timeout does not lose it.
     partial_file <- paste0(task$output_file, ".partial")

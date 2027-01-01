@@ -10,8 +10,7 @@ simulation_method(
   subset = c("F", "I", "S"),
   filter = FALSE,
   model = c("plan", "hier", "shared", "orig"),
-  custom_priors = list(),
-  gg_gate = TRUE
+  custom_priors = list()
 )
 }
 \arguments{
@@ -29,8 +28,6 @@ format group (\code{\link[=dataset_format_group]{dataset_format_group()}}).}
 submitted paper (\code{\link[=compile_original_model]{compile_original_model()}}).}
 
 \item{custom_priors}{Passed to \code{\link[=prepare_stan_data_from_datasets]{prepare_stan_data_from_datasets()}}.}
-
-\item{gg_gate}{\code{FALSE} fits the generalised gamma without its gate.}
 }
 \value{
 A list of class \code{simulation_method}.

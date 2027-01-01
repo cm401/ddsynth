@@ -46,7 +46,9 @@ A list: \code{fit} (the \code{stanfit} object from whichever tier
 succeeded, or the last tier tried if none converged), \code{tier} (integer,
 which tier succeeded or was last attempted), \code{max_rhat}, \code{divergences},
 \code{converged} (logical), \code{runtime_secs} (total across all tiers
-attempted), \code{tiers_tried} (diagnostics and seconds of every tier run) and
+attempted), \code{tiers_tried} (diagnostics and seconds of every tier run, with
+\code{restart} marking a fit before or after a restart from the best chain),
+\code{restarted}, \code{chains_off} (the chains and studies that set off a restart) and
 \code{stopped} (\code{"time budget"} if the ladder ended early, else \code{NULL}).
 }
 \description{
