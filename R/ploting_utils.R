@@ -978,7 +978,7 @@ generate_matched_moments_plot <- function(burr_kappas = 2,
 
 # Stored analyses that are not subgroups.
 .MAIN_ANALYSES <- c("all", "filtered", "filtered_by_family", "with_sensitivity", "tau_half_normal",
-                    "tau_lognormal")
+                    "tau_lognormal", "no_mean_sd")
 
 # Can this stored result be weighted and reported? Same rule as
 # fit_with_escalation(), Rhat below the threshold and under 1% divergences.

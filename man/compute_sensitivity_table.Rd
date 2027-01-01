@@ -8,7 +8,7 @@ compute_sensitivity_table(
   all_results,
   model_weights = NULL,
   analyses = c("with_sensitivity", "filtered_by_family", "tau_half_normal",
-    "tau_lognormal"),
+    "tau_lognormal", "no_mean_sd"),
   rhat_threshold = 1.05,
   n_draws = 4000L
 )

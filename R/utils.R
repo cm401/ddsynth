@@ -359,7 +359,7 @@ compute_pathogen_exceedance_table <- function(all_results, model_weights = NULL,
 #' @export
 compute_sensitivity_table <- function(all_results, model_weights = NULL,
                                       analyses = c("with_sensitivity", "filtered_by_family",
-                                                   "tau_half_normal", "tau_lognormal"),
+                                                   "tau_half_normal", "tau_lognormal", "no_mean_sd"),
                                       rhat_threshold = 1.05, n_draws = 4000L) {
   if (is.null(model_weights)) model_weights <- compute_pathogen_model_bayes_factors(all_results)
 

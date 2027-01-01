@@ -15,7 +15,9 @@
 #       (b) with a tighter half-normal prior on tau (scale
 #       TAU_HALF_NORMAL_SCALE) and with the normal prior on log tau of the
 #       submitted analysis
-#   (f) Any subgroup analyses defined in `subgroup_config` below
+#   (f) "no_mean_sd", a sensitivity analysis: (b) without its mean and SD
+#       datasets, only where it has some and others remain
+#   (g) Any subgroup analyses defined in `subgroup_config` below
 #
 # Each of these is fitted with up to five parametric distributions (log-normal,
 # gamma, Weibull, Burr, Generalised Gamma), giving 8+ fits per pathogen.
@@ -494,6 +496,16 @@ for (pathogen in names(pathogen_registry)) {
       custom_priors = list(tau_half_normal_scale = TAU_HALF_NORMAL_SCALE))
     analyses[["tau_lognormal"]] <- list(datasets = common,
       custom_priors = list(tau_half_normal_scale = 0))
+  }
+
+  # Sensitivity analysis, the headline without its mean and SD datasets
+  is_mean_sd <- vapply(common, function(d) !is.null(d$mean) && !is.null(d$sd) && is.null(d$median),
+                       logical(1))
+  if (any(is_mean_sd) && !all(is_mean_sd)) {
+    analyses[["no_mean_sd"]] <- list(datasets = common[!is_mean_sd])
+    message("  'no_mean_sd': leaves out ", paste(names(common)[is_mean_sd], collapse = ", "), ".")
+  } else {
+    all_results[[pathogen]][["no_mean_sd"]] <- NULL
   }
 
   # Subgroup analyses, always built from the current corpus
