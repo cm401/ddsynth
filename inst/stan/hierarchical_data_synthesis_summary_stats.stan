@@ -320,6 +320,32 @@ functions {
     return interval_log_prob_fun(v - half_res, v + half_res, dist_type, loc, phi, kappa);
   }
 
+  // (log F, log S) at x for the gamma families, from one incomplete gamma.
+  vector gamma_family_log_pq(real x, int dist_type, real loc, real phi, real kappa) {
+    if (x <= 0) return [negative_infinity(), 0]';
+    if (dist_type == 2) return log_gamma_pq(phi, x * (phi / exp(loc)));
+    return log_gamma_pq(1.0 / (kappa * kappa), 1.0 / (kappa * kappa) * exp(kappa * ((log(x) - loc) / phi)));
+  }
+
+  // Log-likelihood of a frequency or interval table for the gamma families.
+  // Each distinct endpoint is evaluated once (POINT1_LIKELIHOOD_MATHS.md Part M).
+  real shared_endpoint_loglik(array[] real ep, array[] int lo, array[] int hi, array[] int count,
+                              int dist_type, real loc, real phi, real kappa) {
+    int E = num_elements(ep);
+    array[E] vector[2] pq;
+    real out = 0;
+    for (e in 1:E) pq[e] = gamma_family_log_pq(ep[e], dist_type, loc, phi, kappa);
+    for (i in 1:num_elements(count)) {
+      // the tail rule of interval_log_prob_fun
+      if (pq[hi[i]][1] > -0.6931471805599453) {
+        out += count[i] * log_diff_exp(pq[lo[i]][2], pq[hi[i]][2]);
+      } else {
+        out += count[i] * log_diff_exp(pq[hi[i]][1], pq[lo[i]][1]);
+      }
+    }
+    return out;
+  }
+
   // Log-density of a bivariate normal with mean (mx, my), variances (vx, vy)
   // and covariance cxy. Used for the joint mean/SD likelihood (summary_type
   // 3), which needs a nonzero covariance term for every right-skewed family
@@ -607,6 +633,14 @@ data {
 }
 
 transformed data {
+  // Distinct interval endpoints of each type 4 and 5 table, for the gamma
+  // families. ep_lo and ep_hi index a row's endpoints within its dataset.
+  int share_ep = (dist_type == 2 || dist_type == 5);
+  array[share_ep ? 2 * n_freq_total : 0] real ep_value;
+  array[n_freq_total] int ep_lo = rep_array(0, n_freq_total);
+  array[n_freq_total] int ep_hi = rep_array(0, n_freq_total);
+  array[n_datasets] int ep_start = rep_array(1, n_datasets);
+  array[n_datasets] int ep_len = rep_array(0, n_datasets);
   real z_q25 = -0.6745;
   real z_q75 = 0.6745;
   real z_q90 = 1.28155;
@@ -664,6 +698,41 @@ transformed data {
       }
       if (resolution[d] <= 0) {
         reject("For summary_type=7, resolution must be > 0");
+      }
+    }
+  }
+
+  if (share_ep) {
+    int pos = 0;
+    for (j in 1:(2 * n_freq_total)) ep_value[j] = 0;
+    for (d in 1:n_datasets) {
+      if (summary_type[d] == 4 || summary_type[d] == 5) {
+        int first = pos + 1;
+        ep_start[d] = first;
+        for (i in freq_start[d]:(freq_start[d] + freq_len[d] - 1)) {
+          array[2] real x;
+          if (summary_type[d] == 4) {
+            x = {freq_value[i] - resolution[d] / 2, freq_value[i] + resolution[d] / 2};
+          } else if (freq_lower[i] == freq_upper[i]) {
+            x = {freq_lower[i] - resolution[d] / 2, freq_lower[i] + resolution[d] / 2};
+          } else {
+            x = {freq_lower[i], freq_upper[i]};
+          }
+          for (side in 1:2) {
+            int found = 0;
+            for (j in first:pos) {
+              if (found == 0 && (ep_value[j] == x[side] ||
+                                 abs(ep_value[j] - x[side]) <= 1e-12 * fmax(1, abs(x[side])))) found = j;
+            }
+            if (found == 0) {
+              pos += 1;
+              ep_value[pos] = x[side];
+              found = pos;
+            }
+            if (side == 1) ep_lo[i] = found - first + 1; else ep_hi[i] = found - first + 1;
+          }
+        }
+        ep_len[d] = pos - first + 1;
       }
     }
   }
@@ -853,8 +922,13 @@ model {
       // observation.
       int s = freq_start[d];
       int len = freq_len[d];
-      for (i in s:(s + len - 1)) {
-        target += freq_count[i] * rounded_freq_loglik_fun(freq_value[i], dist_type, loc, phi, kappa, resolution[d]);
+      if (share_ep) {
+        target += shared_endpoint_loglik(ep_value[ep_start[d]:(ep_start[d] + ep_len[d] - 1)], ep_lo[s:(s + len - 1)],
+                                         ep_hi[s:(s + len - 1)], freq_count[s:(s + len - 1)], dist_type, loc, phi, kappa);
+      } else {
+        for (i in s:(s + len - 1)) {
+          target += freq_count[i] * rounded_freq_loglik_fun(freq_value[i], dist_type, loc, phi, kappa, resolution[d]);
+        }
       }
     }
 
@@ -867,12 +941,17 @@ model {
       // log-pdf.
       int s = freq_start[d];
       int len = freq_len[d];
-      for (i in s:(s + len - 1)) {
-        if (freq_lower[i] == freq_upper[i]) {
-          target += freq_count[i] * rounded_freq_loglik_fun(freq_lower[i], dist_type, loc, phi, kappa, resolution[d]);
-        } else {
-          target += freq_count[i] * interval_log_prob_fun(
-            freq_lower[i], freq_upper[i], dist_type, loc, phi, kappa);
+      if (share_ep) {
+        target += shared_endpoint_loglik(ep_value[ep_start[d]:(ep_start[d] + ep_len[d] - 1)], ep_lo[s:(s + len - 1)],
+                                         ep_hi[s:(s + len - 1)], freq_count[s:(s + len - 1)], dist_type, loc, phi, kappa);
+      } else {
+        for (i in s:(s + len - 1)) {
+          if (freq_lower[i] == freq_upper[i]) {
+            target += freq_count[i] * rounded_freq_loglik_fun(freq_lower[i], dist_type, loc, phi, kappa, resolution[d]);
+          } else {
+            target += freq_count[i] * interval_log_prob_fun(
+              freq_lower[i], freq_upper[i], dist_type, loc, phi, kappa);
+          }
         }
       }
     }
@@ -1237,8 +1316,13 @@ generated quantities {
         real ll_type4 = 0;
         int s = freq_start[d];
         int len = freq_len[d];
-        for (i in s:(s + len - 1)) {
-          ll_type4 += freq_count[i] * rounded_freq_loglik_fun(freq_value[i], dist_type, loc, phi, kappa, resolution[d]);
+        if (share_ep) {
+          ll_type4 = shared_endpoint_loglik(ep_value[ep_start[d]:(ep_start[d] + ep_len[d] - 1)], ep_lo[s:(s + len - 1)],
+                                            ep_hi[s:(s + len - 1)], freq_count[s:(s + len - 1)], dist_type, loc, phi, kappa);
+        } else {
+          for (i in s:(s + len - 1)) {
+            ll_type4 += freq_count[i] * rounded_freq_loglik_fun(freq_value[i], dist_type, loc, phi, kappa, resolution[d]);
+          }
         }
         log_lik[idx]     = ll_type4;
         log_lik[idx + 1] = 0;  // unused
@@ -1248,12 +1332,17 @@ generated quantities {
         real ll_type5 = 0;
         int s = freq_start[d];
         int len = freq_len[d];
-        for (i in s:(s + len - 1)) {
-          if (freq_lower[i] == freq_upper[i]) {
-            ll_type5 += freq_count[i] * rounded_freq_loglik_fun(freq_lower[i], dist_type, loc, phi, kappa, resolution[d]);
-          } else {
-            ll_type5 += freq_count[i] * interval_log_prob_fun(
-              freq_lower[i], freq_upper[i], dist_type, loc, phi, kappa);
+        if (share_ep) {
+          ll_type5 = shared_endpoint_loglik(ep_value[ep_start[d]:(ep_start[d] + ep_len[d] - 1)], ep_lo[s:(s + len - 1)],
+                                            ep_hi[s:(s + len - 1)], freq_count[s:(s + len - 1)], dist_type, loc, phi, kappa);
+        } else {
+          for (i in s:(s + len - 1)) {
+            if (freq_lower[i] == freq_upper[i]) {
+              ll_type5 += freq_count[i] * rounded_freq_loglik_fun(freq_lower[i], dist_type, loc, phi, kappa, resolution[d]);
+            } else {
+              ll_type5 += freq_count[i] * interval_log_prob_fun(
+                freq_lower[i], freq_upper[i], dist_type, loc, phi, kappa);
+            }
           }
         }
         log_lik[idx]     = ll_type5;

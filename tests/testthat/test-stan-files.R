@@ -37,3 +37,12 @@ test_that("every model puts the half-normal prior on tau with its Jacobian", {
                       code, fixed = TRUE), info = basename(f))
   }
 })
+
+test_that("every model shares interval endpoints for the gamma families in the model and in log_lik", {
+  files <- list.files(system.file("stan", package = "ddsynth"), "\\.stan$", full.names = TRUE)
+  for (f in files) {
+    code <- paste(sub("//.*$", "", readLines(f)), collapse = " ")
+    expect_equal(lengths(regmatches(code, gregexpr("shared_endpoint_loglik(ep_value", code, fixed = TRUE))), 4L, info = basename(f))
+    expect_true(grepl("int share_ep = (dist_type == 2 || dist_type == 5);", code, fixed = TRUE), info = basename(f))
+  }
+})
