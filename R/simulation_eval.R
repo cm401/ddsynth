@@ -12,7 +12,7 @@
 
 # Part of every task fingerprint. Raise it when the R code for generation,
 # priors, fitting or scoring changes, which the fingerprint cannot see.
-.SIM_VERSION <- 4L
+.SIM_VERSION <- 5L
 
 # Upper end of the Burr XII moment penalty in the Stan models (kappa * phi).
 .SIM_BARRIER_END <- 4.5
@@ -382,9 +382,13 @@ compile_original_model <- function() {
   stan_data <- update_phi_prior(stan_data, datasets)
   if (model_used == "orig") stan_data <- .orig_stan_data(stan_data)
 
-  # sparse replicates are scored against both targets (design section 12.1)
+  # mean and SD studies generated without a fourth moment (Burr XII data only)
+  st <- rep$studies[match(names(datasets), paste0("d", rep$studies$study)), ]
+  n_no_moment4 <- if (task$cell$dist == "burr") sum(st$type == 3L & task$cell$kappa * st$phi <= 4) else NA_integer_
+
+  # replicates of up to five studies are scored against both targets (design section 12.1)
   truth <- list(new_study = task$truth)
-  if (length(datasets) < 5L && method$subset == "F" && !method$filter) {
+  if (length(datasets) <= 5L && method$subset == "F" && !method$filter) {
     truth$observed <- true_observed_quantiles(rep, task$probs)
   }
   # Methods that end in the same fit share it, e.g. PROD and a forced model.
@@ -396,6 +400,7 @@ compile_original_model <- function() {
     twin$diagnostics$burr_fallback <- plan$burr_fallback
     twin$diagnostics$gg_gate <- gg_gate
     twin$diagnostics$n_subset <- n_subset
+    twin$diagnostics$n_no_moment4 <- n_no_moment4
     twin$diagnostics$total_secs <- as.numeric(Sys.time() - t0, units = "secs")
     twin$method <- method$name
     twin$fingerprint <- task$fingerprint
@@ -410,7 +415,7 @@ compile_original_model <- function() {
       stopped = if (is.null(res$stopped)) NA_character_ else res$stopped, timed_out = timed_out,
       restarted = isTRUE(res$restarted),
       model = model_used, copied_from = NA_character_, burr_fallback = plan$burr_fallback, gg_gate = gg_gate,
-      n_subset = n_subset, n_fitted = length(datasets),
+      n_subset = n_subset, n_fitted = length(datasets), n_no_moment4 = n_no_moment4,
       fit_secs = if (is.null(res$runtime_secs)) NA_real_ else res$runtime_secs,
       total_secs = as.numeric(Sys.time() - t0, units = "secs")))
     c(list(cell = task$cell$name, replicate = task$replicate, method = method$name,
