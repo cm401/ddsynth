@@ -37,3 +37,30 @@ test_that("line lists appear in the data table with their range of possible dela
   expect_match(.fmt_summary_cell(d), "Range: 5.0--7.0", fixed = TRUE)
   expect_equal(.derive_n(d), 3L)
 })
+
+test_that("pathogens with fewer than five studies get both predictive targets", {
+  res <- function(n, median, ok = TRUE) {
+    list(fit = median, usable = ok, datasets = setNames(vector("list", n), paste0("d", seq_len(n))))
+  }
+  local_mocked_bindings(
+    .result_is_usable = function(result, ...) isTRUE(result$usable),
+    .predictive_draws = function(fit, dist_name, ..., target = "auto") {
+      k <- if (target == "new_study") 3 else 1
+      list(median = rep(k * fit, 10), q95 = rep(2 * k * fit, 10))
+    }
+  )
+  all_results <- list(
+    MVD   = list(filtered = list(lognormal = res(2, 5), gamma = res(2, 4), burr = res(2, 9, FALSE))),
+    Nipah = list(filtered = list(lognormal = res(6, 8)))
+  )
+  out <- compute_sparse_target_table(
+    all_results, list(MVD = c(burr = 0.5, gamma = 0.3, lognormal = 0.2), Nipah = c(lognormal = 1)))
+
+  expect_equal(out$pathogen, c("MVD", "MVD"))
+  expect_equal(out$family, c("lognormal", "gamma"))
+  expect_equal(out$is_headline, c(FALSE, TRUE))   # Burr XII did not converge
+  expect_equal(out$D, c(2, 2))
+  expect_equal(out$median_observed, c(5, 4))
+  expect_equal(out$p95_new_study, c(30, 24))
+  expect_equal(nrow(compute_sparse_target_table(all_results["Nipah"], list(Nipah = c(lognormal = 1)))), 0)
+})

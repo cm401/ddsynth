@@ -404,6 +404,58 @@ compute_sensitivity_table <- function(all_results, model_weights = NULL,
   do.call(rbind, rows)
 }
 
+#' New-study estimates for pathogens with fewer than five studies
+#'
+#' For these pathogens Table 1 summarises the fitted studies. This gives, per
+#' converged headline fit, that summary beside the estimate for a new study.
+#'
+#' @param all_results,model_weights,rhat_threshold,n_draws As in
+#'   [compute_sensitivity_table()].
+#' @param min_studies Pathogens with fewer datasets than this are listed.
+#'
+#' @return A data frame with `pathogen`, `family`, `is_headline`, `D` and, for
+#'   the fitted studies (`_observed`) and a new study (`_new_study`), `median`
+#'   and `p95` with 95% limits (`_low`, `_high`).
+#' @export
+compute_sparse_target_table <- function(all_results, model_weights = NULL,
+                                        rhat_threshold = 1.05, n_draws = 4000L,
+                                        min_studies = 5L) {
+  if (is.null(model_weights)) model_weights <- compute_pathogen_model_bayes_factors(all_results)
+
+  estimates <- function(result, family, target) {
+    pred <- .predictive_draws(result$fit, family, n_draws = n_draws, target = target)
+    out <- list()
+    for (x in pred[c("median", "q95")])
+      out <- c(out, as.list(unname(stats::quantile(x, c(0.5, 0.025, 0.975), na.rm = TRUE))))
+    names(out) <- paste0(c("median", "median_low", "median_high",
+                           "p95", "p95_low", "p95_high"), "_", target)
+    out
+  }
+
+  rows <- list()
+  for (pathogen in names(all_results)) {
+    fits   <- all_results[[pathogen]][["filtered"]]
+    usable <- Filter(function(f) .result_is_usable(fits[[f]], rhat_threshold), names(fits))
+    best   <- intersect(names(model_weights[[pathogen]]), usable)[1L]
+    for (f in usable) {
+      D <- length(fits[[f]]$datasets)
+      if (D >= min_studies) next
+      est <- tryCatch(c(estimates(fits[[f]], f, "observed"), estimates(fits[[f]], f, "new_study")),
+                      error = function(e) {
+                        message("  [WARN] no estimates for ", pathogen, "/", f, ": ",
+                                conditionMessage(e))
+                        NULL
+                      })
+      if (is.null(est)) next
+      rows[[length(rows) + 1L]] <- data.frame(pathogen = pathogen, family = f,
+                                              is_headline = f %in% best, D = D, est,
+                                              stringsAsFactors = FALSE)
+    }
+  }
+  if (length(rows) == 0L) return(data.frame())
+  do.call(rbind, rows)
+}
+
 # -------------------------- 
 # Extract quantiles from CDF
 # -------------------------- 

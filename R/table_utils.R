@@ -360,7 +360,7 @@ generate_results_table <- function(
     "Values are posterior medians with 95\\% credible intervals (CI). ",
     "$\\tau$ is the between-study heterogeneity SD. ",
     "Median and $p_{95}$ are for an individual in a new study. ",
-    "$^{\\dagger}$Fewer than five studies, so median and $p_{95}$ summarise the fitted studies only. ",
+    "$^{\\dagger}$Fewer than five studies, so median and $p_{95}$ describe the studies analysed and are not a prediction for a new study. ",
     "Subgroup analyses are shown in italics beneath each pathogen."
   ),
   label = "tab:incubation_periods"
@@ -504,7 +504,7 @@ generate_results_table_split <- function(
     "Pathogens are grouped by data availability: panel A (substantial data), ",
     "panel B (moderate data), and panel C (limited data). ",
     "Median and $p_{95}$ are for an individual in a new study. ",
-    "$^{\\dagger}$Fewer than five studies, so median and $p_{95}$ summarise the fitted studies only. ",
+    "$^{\\dagger}$Fewer than five studies, so median and $p_{95}$ describe the studies analysed and are not a prediction for a new study. ",
     "Subgroup analyses are shown in italics beneath each pathogen."
   ),
   label = "tab:incubation_periods"
