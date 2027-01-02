@@ -5,13 +5,24 @@
 #
 # For every pathogen the script runs:
 #   (a) "all"      — full dataset, no filtering
-#   (b) "filtered" — datasets flagged by pre_inference_checks() removed
-#   (c) Any subgroup analyses defined in `subgroup_config` below
+#   (b) "filtered", the headline: every family fitted to the same datasets,
+#       those that no family's pre_inference_checks() flagged
+#   (c) "filtered_by_family", a sensitivity analysis: each family fitted to its
+#       own filtered list, only where that differs from (b)
+#   (d) "with_sensitivity", a sensitivity analysis: (b) plus the pathogen's
+#       entries in datasets_sensitivity, only where it has any
+#   (e) "tau_half_normal" and "tau_lognormal", sensitivity analyses that fit
+#       (b) with a tighter half-normal prior on tau (scale
+#       TAU_HALF_NORMAL_SCALE) and with the normal prior on log tau of the
+#       submitted analysis
+#   (f) "no_mean_sd", a sensitivity analysis: (b) without its mean and SD
+#       datasets, only where it has some and others remain
+#   (g) Any subgroup analyses defined in `subgroup_config` below
 #
 # Each of these is fitted with up to five parametric distributions (log-normal,
 # gamma, Weibull, Burr, Generalised Gamma), giving 8+ fits per pathogen.
-# The Generalised Gamma is skipped automatically when the identifiability
-# heuristic (should_attempt_gg()) determines the data are insufficient.
+# The Generalised Gamma is always fitted. Each of its results stores the
+# outcome of the identifiability heuristic (should_attempt_gg()) as `gg_gate`.
 #
 # Results are written to `results/main_results.rds` as a nested list:
 #
@@ -19,11 +30,19 @@
 #     $fit        rstan stanfit object
 #     $stan_data  list passed to Stan
 #     $datasets   the dataset list used (possibly filtered / subsetted)
-#     $checks     output of pre_inference_checks() (NULL for subgroup runs)
+#     $checks     this family's pre_inference_checks() output (filtered runs only)
+#     $tier, $max_rhat, $divergences, $converged, $runtime_secs
+#                 diagnostics from fit_with_escalation() (R/utils.R)
 #
-# The file is saved after every completed pathogen so a crash does not
-# lose earlier work.  Re-running the script skips any (pathogen, analysis,
-# distribution) triple that already has a non-NULL entry.
+# Fitting itself is queued across every pathogen first, then dispatched in
+# one parallel batch (fit_corpus_parallel(), reserving RESERVE_CORES cores -
+# see section 1) rather than one fit at a time. Each individual fit is
+# additionally saved to its own file the moment it completes
+# (results/main_analysis_tasks/), independent of the merged
+# results/main_results.rds written once at the end - so a crash partway
+# through only loses fits that hadn't completed yet, not the whole run, and
+# re-running the script reuses any stored fit that succeeded and was made from
+# the same datasets. Fits from an older Stan model are handled by OLD_MODEL_FITS.
 # =============================================================================
 
 # load_all() instead of library() so that unexported package objects
@@ -56,13 +75,37 @@ options(mc.cores = parallel::detectCores())
 
 
 # ── 1. Sampling settings ──────────────────────────────────────────────────────
+#
+# Fitting now goes through fit_with_escalation() (R/utils.R), which tries
+# increasingly conservative settings until Rhat<RHAT_TARGET and divergence
+# rate <1%, falling back to the original fixed settings below (kept exactly
+# as they were, not relaxed - they were originally needed for some chains to
+# converge at all) as the final tier. There is no longer a single CHAINS/
+# ITER/CONTROL to set here; SEED is still passed through directly.
 
-CHAINS  <- 4
-ITER    <- 12000
-WARMUP  <- 2000
-THIN    <- 1
-SEED    <- 123
-CONTROL <- list(adapt_delta = 0.999, max_treedepth = 12, stepsize = 0.01)
+SEED        <- 123
+RHAT_TARGET <- 1.05
+
+# Scale of the half-normal prior on tau in the "tau_half_normal" analysis. The
+# headline uses the package default, a scale of 1.
+TAU_HALF_NORMAL_SCALE <- 0.5
+
+# Hard requirement, not a tuning default: leave this many cores free so the
+# machine stays usable while a run is in progress. Do not reduce without
+# being told to.
+RESERVE_CORES <- 4
+
+# Per-task wall-clock ceiling. A stuck fit never errors on its own; past
+# this the task is killed and recorded as timed out so the run keeps moving.
+TASK_TIMEOUT_SECS <- 90 * 60
+
+# Per-dataset ceiling for pre_inference_checks()'s Check 5 LOO fits (a much
+# smaller, fixed-settings single-dataset fit, not a full escalation-ladder
+# corpus fit). Each fit runs its chains one after the other on one core.
+CHECKS_LOO_TIMEOUT_SECS <- 240
+
+# Check 5 fits run side by side, one core each.
+CHECKS_LOO_WORKERS <- max(parallel::detectCores() - RESERVE_CORES, 1L, na.rm = TRUE)
 
 DIST_CODES <- c(lognormal = 1L, gamma = 2L, weibull = 3L, burr = 4L,
                 gengamma  = 5L)
@@ -73,18 +116,41 @@ DIST_CODES <- c(lognormal = 1L, gamma = 2L, weibull = 3L, burr = 4L,
 # Example: FORCE_RERUN <- c("SARS", "MERS")
 FORCE_RERUN <- c()
 
+# Refit tasks whose stored result is a failure or timeout. Set to FALSE to
+# keep known failures (e.g. to avoid repeating 90 minute timeouts).
+RETRY_FAILED <- TRUE
+
+# Stored fits made with a different version of the Stan files. "stop" ends the
+# run before fitting, "refit" replaces those fits and their cached checks, and
+# "keep" reuses them and lists them at the end.
+OLD_MODEL_FITS <- "stop"
+OLD_MODEL_FITS <- match.arg(OLD_MODEL_FITS, c("stop", "refit", "keep"))
+
 # Distribution fits to skip unconditionally, regardless of data.
 # Specified as a named list: pathogen key -> character vector of dist names.
 # Example: FORCE_SKIP <- list(SARS = c("burr"), Nipah = c("gamma", "weibull"))
-FORCE_SKIP <- list(
-  Flu = c("gamma")
-)
+FORCE_SKIP <- list()
 
 # ── 2. Output path ────────────────────────────────────────────────────────────
 
 OUTPUT_DIR  <- here::here("results")
 OUTPUT_FILE <- file.path(OUTPUT_DIR, "main_results.rds")
 dir.create(OUTPUT_DIR, showWarnings = FALSE)
+
+# Each (pathogen, analysis, distribution) fit is saved to its own file the
+# moment it completes (fit_corpus_parallel(), R/utils.R), independent of
+# whether/when the merged all_results list below is next written. This is
+# the resume unit: a task whose file already exists is skipped even if a
+# crash happened before the merge step ran.
+TASK_DIR <- file.path(OUTPUT_DIR, "main_analysis_tasks")
+dir.create(TASK_DIR, showWarnings = FALSE)
+
+# pre_inference_checks() results (one per pathogen x hierarchical family),
+# cached independently of TASK_DIR/main_results.rds so recovery of the
+# "filtered" dataset list doesn't depend on whether the corresponding fit -
+# or any fit at all - has completed yet.
+CHECKS_DIR <- file.path(OUTPUT_DIR, "main_analysis_checks")
+dir.create(CHECKS_DIR, showWarnings = FALSE)
 
 
 # ── 3. Pathogen registry ──────────────────────────────────────────────────────
@@ -149,7 +215,7 @@ subgroup_config <- list(
   ),
   MERS          = list(
     SaudiArabia = list(subgroup = "Saudi Arabia"),
-    SouthKorea  = list(subgroup = "South Korea")
+    SouthKorea  = list(subgroup = "Republic of Korea")
   ),
   Zika          = list(),
   Measles       = list(),
@@ -186,16 +252,48 @@ subgroup_config <- list(
   Smallpox      = list(),
   Flu           = list(
     H1N1 = list(subgroup = 'H1N1'),
-    H3N2 = list(subgroup = 'H3N2'),
     H5N1 = list(subgroup = 'H5N1'),
     InfluenzaA = list(subgroup = 'Influenza A'),
-    InfluenzaB = list(subgroup = 'Influenza B')
+    InfluenzaB = list(subgroup = 'Influenza B'),
+    # Reporting split (2026-08-19): pooling H5N1 (avian, primarily
+    # zoonotic transmission) with seasonal flu under one "Flu" headline
+    # estimate produces a P95 that isn't comparable to any external
+    # benchmark (e.g. Lessler et al.) - no source pools them. H2N2 is
+    # grouped with "seasonal" on transmission biology (human-adapted,
+    # person-to-person, like H1N1/H3N2) despite having caused the 1957
+    # pandemic, unlike H5N1's avian route. "nonseasonal" holds the avian
+    # subtypes H5N1, H5N6 and H7N9.
+    seasonal    = list(subgroup = c('H1N1', 'H2N2', 'H3N2', 'Influenza A', 'Influenza B')),
+    nonseasonal = list(subgroup = c('H5N1', 'H5N6', 'H7N9'))
   )
 )
 
 
-# ── 5. Compile Stan model (once) ──────────────────────────────────────────────
+unknown <- setdiff(names(datasets_sensitivity), names(pathogen_registry))
+if (length(unknown) > 0)
+  stop("datasets_sensitivity has unknown pathogen(s): ", paste(unknown, collapse = ", "))
+
+# A label that matches no dataset is a typo, not an empty analysis.
+for (p in names(subgroup_config)) {
+  for (sg in names(subgroup_config[[p]])) {
+    n_match <- length(do.call(filter_datasets, c(list(datasets = pathogen_registry[[p]]),
+                                                 subgroup_config[[p]][[sg]])))
+    if (n_match == 0L) stop("Subgroup '", p, " / ", sg, "' matches no datasets.")
+  }
+}
+
+
+# ── 5. Compile Stan models (once) ─────────────────────────────────────────────
 # Set to "factorised" (default) or "joint" to switch between Stan models.
+#
+# Two models are compiled per STAN_MODEL choice: the hierarchical per-study
+# `phi_d` model (used for lognormal, Weibull, Burr XII and gengamma), and
+# the pre-point-4 shared-scalar-`phi` model
+# (used for gamma). See POINT4_LIKELIHOOD_MATHS.md Part E.5: gamma's shape
+# parameter is a concentration-type parameter whose per-study information
+# vanishes as phi grows, creating a genuine hierarchical funnel (not just a
+# prior-calibration problem) rather than a family that can safely take the
+# phi_d/omega reparameterization.
 STAN_MODEL <- "factorised"
 if (!STAN_MODEL %in% c("factorised", "joint"))
   stop('STAN_MODEL must be "factorised" or "joint", got: "', STAN_MODEL, '"')
@@ -204,49 +302,50 @@ stan_model_file <- switch(STAN_MODEL,
   factorised = "hierarchical_data_synthesis_summary_stats.stan",
   joint      = "hierarchical_data_synthesis_summary_stats_joint.stan"
 )
+stan_model_shared_phi_file <- switch(STAN_MODEL,
+  factorised = "hierarchical_data_synthesis_summary_stats_shared_phi.stan",
+  joint      = "hierarchical_data_synthesis_summary_stats_joint_shared_phi.stan"
+)
+
 stan_file  <- system.file("stan", stan_model_file, package = "ddsynth")
 if (!nzchar(stan_file))
   stop("Stan file '", stan_model_file, "' not found in ddsynth installation.")
 stan_model <- rstan::stan_model(stan_file)
 
+stan_file_shared_phi <- system.file("stan", stan_model_shared_phi_file, package = "ddsynth")
+if (!nzchar(stan_file_shared_phi))
+  stop("Stan file '", stan_model_shared_phi_file, "' not found in ddsynth installation.")
+stan_model_shared_phi <- rstan::stan_model(stan_file_shared_phi)
 
-# ── 6. Helper: fit one (dataset list, distribution) combination ──────────────
+# Families using the hierarchical phi_d model vs. the shared-scalar-phi model
+# (POINT4_LIKELIHOOD_MATHS.md Part E.5). Gen. gamma is always hierarchical.
+HIERARCHICAL_FAMILIES <- c("lognormal", "weibull", "burr", "gengamma")
+SHARED_PHI_FAMILIES    <- c("gamma")
 
-.fit_one <- function(datasets, dist_name, pathogen, label) {
-  dist_type <- DIST_CODES[[dist_name]]
 
-  stan_data <- tryCatch(
-    prepare_stan_data_from_datasets(datasets, dist_type = dist_type),
-    error = function(e) {
-      message("  [SKIP] prepare_stan_data failed for ",
-              pathogen, "/", label, "/", dist_name, ": ", conditionMessage(e))
-      NULL
-    }
-  )
-  if (is.null(stan_data)) return(NULL)
+# ── 6. Helper: resolve which compiled model a family uses ────────────────────
+# (data prep, phi-prior update, and the escalation ladder itself are now
+# handled inside fit_corpus_parallel()/fit_with_escalation(), R/utils.R)
 
-  stan_data <- update_phi_prior(stan_data, datasets)
+# Identifies the Stan code behind each stored fit.
+.model_md5 <- unname(c(tools::md5sum(stan_file), tools::md5sum(stan_file_shared_phi)))
 
-  fit <- tryCatch(
-    rstan::sampling(
-      stan_model,
-      data    = stan_data,
-      chains  = CHAINS,
-      iter    = ITER,
-      warmup  = WARMUP,
-      thin    = THIN,
-      control = CONTROL,
-      seed    = SEED,
-      refresh = 200
-    ),
-    error = function(e) {
-      message("  [FAIL] sampling failed for ",
-              pathogen, "/", label, "/", dist_name, ": ", conditionMessage(e))
-      NULL
-    }
-  )
+.current_md5 <- if (OLD_MODEL_FITS == "refit") .model_md5 else NULL
 
-  list(fit = fit, stan_data = stan_data, datasets = datasets)
+.stop_if_old_fits <- function(labels) {
+  if (OLD_MODEL_FITS != "stop" || length(labels) == 0) return(invisible())
+  stop(length(labels), " stored fit(s) came from a different version of the Stan model, e.g. ",
+       paste(utils::head(labels, 5), collapse = ", "), ". Set OLD_MODEL_FITS to \"refit\" to ",
+       "replace them or \"keep\" to reuse them. Nothing was fitted.",
+       call. = FALSE)
+}
+
+.task_file <- function(pathogen, analysis_label, dist_name) {
+  file.path(TASK_DIR, paste0(pathogen, "__", analysis_label, "__", dist_name, ".rds"))
+}
+
+.checks_file <- function(pathogen, dist_name) {
+  file.path(CHECKS_DIR, paste0(pathogen, "__", dist_name, ".rds"))
 }
 
 
@@ -259,6 +358,18 @@ all_results <- if (file.exists(OUTPUT_FILE)) {
   list()
 }
 
+# Checked before FORCE_RERUN deletes anything, and before the slow checks.
+# Pathogens in FORCE_RERUN are refitted anyway, so their old fits do not count.
+.stop_if_old_fits(unlist(lapply(
+  setdiff(intersect(names(all_results), names(pathogen_registry)), FORCE_RERUN),
+  function(p) lapply(names(all_results[[p]]), function(a) {
+    old <- vapply(all_results[[p]][[a]], function(r) {
+      !is.null(r$fit) && !isTRUE(r$model_md5 %in% .model_md5)
+    }, logical(1))
+    if (any(old)) paste(p, a, names(which(old)), sep = "/")
+  })
+)))
+
 # Wipe stored results for any pathogen listed in FORCE_RERUN so it is
 # re-processed from scratch.
 if (length(FORCE_RERUN) > 0) {
@@ -266,14 +377,43 @@ if (length(FORCE_RERUN) > 0) {
   if (length(unknown) > 0)
     warning("FORCE_RERUN contains unrecognised pathogen(s): ",
             paste(unknown, collapse = ", "), call. = FALSE)
-  for (p in intersect(FORCE_RERUN, names(all_results))) {
-    message("Force-rerun: clearing stored results for '", p, "'.")
+  # The task files must go too, or section 9 merges the old fits back in.
+  for (p in intersect(FORCE_RERUN, names(pathogen_registry))) {
+    stale_tasks <- Sys.glob(file.path(TASK_DIR, paste0(p, "__*.rds")))
+    message("Force-rerun: clearing stored results for '", p, "' (",
+            length(stale_tasks), " task file(s)).")
     all_results[[p]] <- NULL
+    unlink(stale_tasks)
+  }
+
+  # A force-rerun should also recompute pre_inference_checks(), not just the
+  # fits - otherwise the cache below would keep serving the old filtered
+  # dataset list straight through the "cleared" run.
+  for (p in intersect(FORCE_RERUN, names(pathogen_registry))) {
+    stale_checks <- Sys.glob(file.path(CHECKS_DIR, paste0(p, "__*.rds")))
+    if (length(stale_checks) > 0) {
+      message("Force-rerun: clearing ", length(stale_checks),
+              " cached pre_inference_checks() result(s) for '", p, "'.")
+      unlink(stale_checks)
+    }
   }
 }
 
 
-# ── 8. Main loop ──────────────────────────────────────────────────────────────
+# ── 8. Build the analysis table for every pathogen, and one global task list ─
+#
+# Building `analyses` (all/filtered/subgroups) stays per-pathogen and serial,
+# as before - it's comparatively cheap and each pathogen's "filtered" variant
+# depends on that pathogen's own pre_inference_checks() result. What changes
+# is the fitting step: rather than fitting each (pathogen, analysis, family)
+# combination immediately and serially, every combination that still needs
+# fitting is appended to one task list across ALL pathogens, dispatched in a
+# single parallel batch at the end (section 9) so the concurrency-limited
+# core budget stays continuously busy instead of idling between pathogens.
+
+tasks <- list()
+checks_failed <- character(0)
+old_models    <- character(0)   # reused fits from another version of the Stan code
 
 for (pathogen in names(pathogen_registry)) {
 
@@ -287,94 +427,128 @@ for (pathogen in names(pathogen_registry)) {
   # ── Build the analysis table for this pathogen ──────────────────────────────
   # For each analysis (all, filtered, subgroups) we need a dataset list.
   #
-  # On a resume run the filtered dataset list and pre_inference_checks() output
-  # are recovered from the previously stored results, avoiding the expensive
-  # Stan optimisation that pre_inference_checks() calls internally.  The checks
-  # are only re-run when no prior filtered result exists (first run, or after a
-  # force-rerun).
-  #
-  # Subgroup dataset lists are similarly recovered from existing results, with
-  # filter_datasets() called only when no prior result is available.
+  # On a resume run the filtered dataset list comes from the cached
+  # pre_inference_checks() output, provided that was computed from the current
+  # corpus. Stored fits are reused under the same condition.
 
   analyses <- list()
 
   # "all" analysis — always the full dataset, nothing to recover
   analyses[["all"]] <- list(datasets = datasets_full, checks = NULL)
 
-  # "filtered" analysis — recover or run fresh
-  prior_filtered <- all_results[[pathogen]][["filtered"]]
-  prior_filtered <- if (!is.null(prior_filtered)) Filter(Negate(is.null), prior_filtered) else list()
-
-  if (length(prior_filtered) > 0) {
-    ref <- prior_filtered[[1]]
-    analyses[["filtered"]] <- list(datasets = ref$datasets, checks = ref$checks)
-    message("\n  Recovered filtered datasets from existing results",
-            " (skipping pre_inference_checks).")
-  } else {
-    message("\n  Running pre_inference_checks for filter (lognormal proxy)...")
-    checks_proxy <- tryCatch(
-      suppressWarnings(
-        pre_inference_checks(
-          datasets_full, stan_model,
-          dist_type = 1L,   # lognormal as proxy
-          verbose   = FALSE,
-          filter    = TRUE
-        )
-      ),
-      error = function(e) {
-        message("  [WARN] pre_inference_checks failed: ", conditionMessage(e),
-                " — 'filtered' analysis will use full dataset.")
-        list(datasets = datasets_full)
-      }
-    )
-    analyses[["filtered"]] <- list(datasets = checks_proxy$datasets,
-                                    checks   = checks_proxy)
-    n_removed <- length(datasets_full) - length(checks_proxy$datasets)
-    if (n_removed > 0) {
-      message("  Filter removed ", n_removed, " dataset(s): ",
-              paste(setdiff(names(datasets_full),
-                            names(checks_proxy$datasets)), collapse = ", "))
-    } else {
-      message("  Filter: no datasets removed.")
-    }
+  # Checks are run per family (see POINT4_LIKELIHOOD_MATHS.md Part E.10). Gamma
+  # has none of its own and is protected by its reliability gates instead.
+  # Cached checks are reused if they were computed from the current corpus.
+  filtered <- production_filter(
+    datasets_full, stan_model, families = HIERARCHICAL_FAMILIES,
+    cached = function(dist_name) {
+      checks_file <- .checks_file(pathogen, dist_name)
+      prior  <- all_results[[pathogen]][["filtered"]][[dist_name]]
+      cached <- if (file.exists(checks_file)) .read_rds_safe(checks_file) else prior$checks
+      if (!.checks_are_current(cached, datasets_full,
+                               if (OLD_MODEL_FITS != "keep") .model_md5[1])) return(NULL)
+      if (!file.exists(checks_file)) .save_rds_atomic(cached, checks_file)
+      cached
+    },
+    # Only successful checks are cached, so a one-off failure is retried.
+    on_checked = function(dist_name, checks) {
+      checks$model_md5 <- .model_md5[1]
+      .save_rds_atomic(checks, .checks_file(pathogen, dist_name))
+      checks
+    },
+    loo_timeout_secs = CHECKS_LOO_TIMEOUT_SECS, loo_workers = CHECKS_LOO_WORKERS, seed = SEED
+  )
+  by_family <- filtered$by_family
+  if (length(filtered$failed) > 0) {
+    checks_failed <- c(checks_failed, paste(pathogen, filtered$failed, sep = "/"))
   }
 
-  # Subgroup analyses — recover from existing results or build fresh
-  sg_cfg <- subgroup_config[[pathogen]]
-  if (!is.null(sg_cfg) && length(sg_cfg) > 0) {
-    for (sg_name in names(sg_cfg)) {
-      prior_sg <- all_results[[pathogen]][[sg_name]]
-      prior_sg <- if (!is.null(prior_sg)) Filter(Negate(is.null), prior_sg) else list()
+  # The headline uses one set of datasets for every family, so that weights and
+  # estimates compare like with like.
+  common <- filtered$datasets
+  analyses[["filtered"]] <- list(datasets = common, by_family = by_family)
+  if (is.null(common)) {
+    message("  [WARN] 'filtered' is not fitted: a family's checks failed.")
+  } else {
+    dropped <- setdiff(names(datasets_full), names(common))
+    message("  'filtered': ", length(common), " of ", length(datasets_full), " dataset(s)",
+            if (length(dropped) > 0) paste0(", without ", paste(dropped, collapse = ", ")), ".")
+  }
 
-      if (length(prior_sg) > 0) {
-        analyses[[sg_name]] <- list(datasets = prior_sg[[1]]$datasets, checks = NULL)
-        message("  Subgroup '", sg_name, "': recovered from existing results.")
-      } else {
-        sg_datasets <- tryCatch(
-          do.call(filter_datasets,
-                  c(list(datasets = datasets_full), sg_cfg[[sg_name]])),
-          error = function(e) {
-            message("  [WARN] filter_datasets failed for subgroup '", sg_name,
-                    "': ", conditionMessage(e))
-            NULL
-          }
-        )
-        if (!is.null(sg_datasets) && length(sg_datasets) > 0) {
-          analyses[[sg_name]] <- list(datasets = sg_datasets, checks = NULL)
-          message("  Subgroup '", sg_name, "': ", length(sg_datasets), " dataset(s).")
-        } else {
-          message("  [SKIP] Subgroup '", sg_name, "' yielded 0 datasets.")
+  # Sensitivity analysis, only for families whose own list differs.
+  differs <- vapply(by_family, function(b) {
+    !is.null(common) && !is.null(b$datasets) && !setequal(names(b$datasets), names(common))
+  }, logical(1))
+  analyses[["filtered_by_family"]] <- list(by_family = by_family[differs])
+
+  # Sensitivity analysis, the headline plus data that measure something else
+  with_sens <- .with_sensitivity_datasets(common, pathogen)
+  if (is.null(with_sens)) {
+    all_results[[pathogen]][["with_sensitivity"]] <- NULL
+  } else {
+    analyses[["with_sensitivity"]] <- list(datasets = with_sens)
+    message("  'with_sensitivity': adds ", paste(setdiff(names(with_sens), names(common)), collapse = ", "), ".")
+  }
+
+  # Prior sensitivity analyses, the headline data under two other priors on tau
+  if (!is.null(common)) {
+    analyses[["tau_half_normal"]] <- list(datasets = common,
+      custom_priors = list(tau_half_normal_scale = TAU_HALF_NORMAL_SCALE))
+    analyses[["tau_lognormal"]] <- list(datasets = common,
+      custom_priors = list(tau_half_normal_scale = 0))
+  }
+
+  # Sensitivity analysis, the headline without its mean and SD datasets
+  is_mean_sd <- vapply(common, function(d) !is.null(d$mean) && !is.null(d$sd) && is.null(d$median),
+                       logical(1))
+  if (any(is_mean_sd) && !all(is_mean_sd)) {
+    analyses[["no_mean_sd"]] <- list(datasets = common[!is_mean_sd])
+    message("  'no_mean_sd': leaves out ", paste(names(common)[is_mean_sd], collapse = ", "), ".")
+  } else {
+    all_results[[pathogen]][["no_mean_sd"]] <- NULL
+  }
+
+  # Subgroup analyses, always built from the current corpus
+  for (sg_name in names(subgroup_config[[pathogen]])) {
+    sg_datasets <- do.call(filter_datasets, c(list(datasets = datasets_full),
+                                              subgroup_config[[pathogen]][[sg_name]]))
+    analyses[[sg_name]] <- list(datasets = sg_datasets, checks = NULL)
+    message("  Subgroup '", sg_name, "': ", length(sg_datasets), " dataset(s).")
+  }
+
+  # NULL means there is nothing to fit for this family.
+  .datasets_for <- function(label, dist_name) {
+    if (label == "filtered_by_family") analyses[[label]]$by_family[[dist_name]]$datasets
+    else analyses[[label]]$datasets
+  }
+
+  # ── Drop stored results that failed or belong to different datasets ─────────
+  for (label in names(analyses)) {
+    for (dist_name in names(DIST_CODES)) {
+      stored <- all_results[[pathogen]][[label]][[dist_name]]
+      if (!is.null(stored) &&
+          !.result_is_current(stored, .datasets_for(label, dist_name), RETRY_FAILED,
+                              .current_md5, analyses[[label]]$custom_priors,
+                              force_skip = dist_name %in% FORCE_SKIP[[pathogen]])) {
+        # a gate skip is decided again below, without a message
+        if (!isTRUE(stored$skipped) || identical(stored$reason, "force_skip")) {
+          message("  Discarding stored result for ", label, " / ", dist_name,
+                  if (is.null(stored$error)) " (datasets, priors, model or forced skip changed)." else " (failed earlier).")
         }
+        all_results[[pathogen]][[label]][[dist_name]] <- NULL
+      } else if (!is.null(stored$fit) && !isTRUE(stored$model_md5 %in% .model_md5)) {
+        old_models <- c(old_models, paste(pathogen, label, dist_name, sep = "/"))
       }
     }
   }
 
   # ── Fast-skip if this pathogen is entirely complete ─────────────────────────
-  # A slot is considered complete when it holds a non-NULL value — including the
-  # sentinel list(skipped = TRUE, ...) stored below when the GG heuristic fires.
+  # A slot is complete when it holds a fit or a forced skip that still applies.
+  # Skips decided by a gate were dropped above and are decided again below.
   all_done <- all(vapply(names(analyses), function(label) {
     all(vapply(names(DIST_CODES), function(dist_name) {
-      !is.null(all_results[[pathogen]][[label]][[dist_name]])
+      length(.datasets_for(label, dist_name)) == 0 ||
+        !is.null(all_results[[pathogen]][[label]][[dist_name]])
     }, logical(1)))
   }, logical(1)))
 
@@ -383,90 +557,115 @@ for (pathogen in names(pathogen_registry)) {
     next
   }
 
-  # ── Fit all (analysis × distribution) combinations ─────────────────────────
+  # ── Decide what needs fitting; queue it rather than fit immediately ────────
   for (analysis_label in names(analyses)) {
 
     if (is.null(all_results[[pathogen]][[analysis_label]]))
       all_results[[pathogen]][[analysis_label]] <- list()
 
-    analysis_datasets <- analyses[[analysis_label]]$datasets
-
-    if (length(analysis_datasets) == 0) {
-      message("\n  [SKIP] ", analysis_label, ": 0 datasets remaining.")
-      next
-    }
-
     for (dist_name in names(DIST_CODES)) {
 
-      # Skip if already done (includes the skipped-GG sentinel)
+      analysis_datasets <- .datasets_for(analysis_label, dist_name)
+
+      if (is.null(analysis_datasets)) next
+      if (length(analysis_datasets) == 0) {
+        message("\n  [SKIP] ", analysis_label, " / ", dist_name, ": 0 datasets remaining.")
+        next
+      }
+
+      # Skip if already done
       if (!is.null(all_results[[pathogen]][[analysis_label]][[dist_name]])) {
         message("\n  [SKIP] ", pathogen, " / ", analysis_label, " / ", dist_name,
                 " — already in results.")
         next
       }
 
-      # Manual force-skip: skip distributions listed in FORCE_SKIP for this
-      # pathogen.  Stores the same sentinel structure as the automatic skips
-      # so the slot is recognised as complete on future re-runs.
-      if (dist_name %in% FORCE_SKIP[[pathogen]]) {
-        message("\n  [SKIP] ", pathogen, " / ", analysis_label,
-                " / ", dist_name, " — listed in FORCE_SKIP.")
+      # Reliability gates and model choice (production_fit_plan(), R/production.R).
+      # A skipped slot stores a sentinel with its reason.
+      plan <- production_fit_plan(dist_name, analysis_datasets, stan_model, stan_model_shared_phi,
+                                  force_skip = dist_name %in% FORCE_SKIP[[pathogen]])
+      if (!is.null(plan$skip)) {
+        message("\n  [SKIP] ", pathogen, " / ", analysis_label, " / ", dist_name,
+                " (", plan$skip, ").")
         all_results[[pathogen]][[analysis_label]][[dist_name]] <-
-          list(skipped  = TRUE,
-               reason   = "force_skip",
-               datasets = analysis_datasets)
+          list(skipped = TRUE, reason = plan$skip, datasets = analysis_datasets)
         next
       }
-
-      # GG identifiability check: skip if data cannot reliably identify the
-      # extra shape parameter (kappa/Q).  Store a sentinel so this slot is
-      # recognised as complete on future re-runs.
-      if (dist_name == "gengamma" &&
-          !should_attempt_gg(analysis_datasets, verbose = FALSE)) {
-        message("\n  [SKIP] ", pathogen, " / ", analysis_label,
-                " / gengamma — failed identifiability heuristic ",
-                "(CV spread or information richness check).")
-        all_results[[pathogen]][[analysis_label]][["gengamma"]] <-
-          list(skipped  = TRUE,
-               reason   = "identifiability_heuristic",
-               datasets = analysis_datasets)
-        next
+      if (plan$burr_fallback) {
+        message("\n  [INFO] ", pathogen, " / ", analysis_label,
+                " / burr falls back to shared-phi Burr XII (burr_phid_reliable() check failed).")
       }
+      task_stan_model <- plan$stan_model
 
-      # Gamma shape check: skip if type-2 (median+IQR) data imply a
-      # concentrated distribution where central quantiles carry little
-      # shape information, causing flat likelihoods and slow sampling.
-      if (dist_name == "gamma" &&
-          !gamma_type2_reliable(analysis_datasets, verbose = FALSE)) {
-        message("\n  [SKIP] ", pathogen, " / ", analysis_label,
-                " / gamma — type-2 datasets have high implied shape;",
-                " central quantiles insufficient for reliable gamma shape",
-                " inference (gamma_type2_reliable() check failed).")
-        all_results[[pathogen]][[analysis_label]][["gamma"]] <-
-          list(skipped  = TRUE,
-               reason   = "gamma_type2_reliable",
-               datasets = analysis_datasets)
-        next
-      }
+      out_file <- .task_file(pathogen, analysis_label, dist_name)
+      task <- list(
+        label       = paste(pathogen, analysis_label, dist_name, sep = "/"),
+        pathogen    = pathogen,
+        analysis_label = analysis_label,
+        dist_name   = dist_name,
+        datasets    = analysis_datasets,
+        stan_model  = task_stan_model,
+        output_file = out_file,
+        model_md5   = .model_md5[if (identical(task_stan_model, stan_model)) 1L else 2L],
+        checks      = analyses[[analysis_label]]$by_family[[dist_name]]$checks,
+        custom_priors = analyses[[analysis_label]]$custom_priors,
+        gg_gate     = if (dist_name == "gengamma") plan$gg_gate
+      )
 
-      message("\n  Fitting: ", pathogen, " | ", analysis_label,
-              " | ", dist_name,
-              "  (n_datasets = ", length(analysis_datasets), ")")
-
-      result <- .fit_one(analysis_datasets, dist_name, pathogen, analysis_label)
-
-      if (!is.null(result))
-        result$checks <- analyses[[analysis_label]]$checks
-
-      all_results[[pathogen]][[analysis_label]][[dist_name]] <- result
+      tasks[[length(tasks) + 1]] <- task
     }
   }
-
-  # Save after each pathogen
-  saveRDS(all_results, OUTPUT_FILE)
-  message("\n  Saved results to: ", OUTPUT_FILE)
 }
 
+# ── 9. Merge already-done tasks up front ─────────────────────────────────────
+# A task file is reused only if it holds a successful fit to the same datasets
+# (or a known failure, when RETRY_FAILED is FALSE). Everything else is refitted
+# and fit_corpus_parallel() replaces the old file.
+
+needs_fit <- logical(length(tasks))
+for (i in seq_along(tasks)) {
+  task   <- tasks[[i]]
+  result <- if (file.exists(task$output_file)) .read_rds_safe(task$output_file) else NULL
+  needs_fit[i] <- !.result_is_current(result, task$datasets, RETRY_FAILED,
+                                       if (OLD_MODEL_FITS == "refit") task$model_md5,
+                                       task$custom_priors)
+  if (needs_fit[i]) next
+  if (!identical(result$model_md5, task$model_md5)) old_models <- c(old_models, task$label)
+  if (is.null(result$error)) result$checks <- task$checks
+  all_results[[task$pathogen]][[task$analysis_label]][[task$dist_name]] <- result
+}
+rm(result)
+.stop_if_old_fits(old_models)
+to_fit <- tasks[needs_fit]
+to_fit <- to_fit[.longest_first(to_fit)]
+
+# ── 10. Dispatch every remaining task ───────────────────────────────────────
+# Each fit is saved to its own task file as it finishes, so an interrupted run
+# loses only fits in progress. The merged file is written once, at the end.
+
 message("\n", strrep("=", 70))
+message(length(tasks), " total (pathogen, analysis, family) combinations queued; ",
+        length(to_fit), " need fitting (", length(tasks) - length(to_fit), " already done).")
+message(strrep("=", 70))
+
+if (length(to_fit) > 0) {
+  fit_corpus_parallel(
+    to_fit, reserve_cores = RESERVE_CORES, rhat_target = RHAT_TARGET,
+    task_timeout_secs = TASK_TIMEOUT_SECS,
+    on_complete = function(task, result) {
+      if (is.null(result$error)) result$checks <- task$checks
+      all_results[[task$pathogen]][[task$analysis_label]][[task$dist_name]] <<- result
+    }
+  )
+}
+.save_rds_atomic(all_results, OUTPUT_FILE)
+
+message("\n", strrep("=", 70))
+if (length(checks_failed) > 0)
+  message("WARNING: pre_inference_checks() failed, so 'filtered' may be missing for: ",
+          paste(checks_failed, collapse = ", "))
+if (length(old_models) > 0)
+  message("WARNING: ", length(old_models), " reused fit(s) came from a different version of the ",
+          "Stan model. Set OLD_MODEL_FITS to \"refit\" to replace them: ", paste(old_models, collapse = ", "))
 message("All done.  Results written to: ", OUTPUT_FILE)
 message(strrep("=", 70))

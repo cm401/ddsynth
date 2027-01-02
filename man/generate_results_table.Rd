@@ -16,12 +16,17 @@ generate_results_table(
     paste0("Incubation period estimates by pathogen, grouped by epidemiological category. ",
     "Values are posterior medians with 95\\\\\% credible intervals (CI). ",
     "$\\\\tau$ is the between-study heterogeneity SD. ",
+    "Median and $p_{95}$ are for an individual in a new study. ",
+    "$^{\\\\dagger}$Fewer than five studies, so median and $p_{95}$ describe the studies analysed and are not a prediction for a new study. ",
     "Subgroup analyses are shown in italics beneath each pathogen."),
   label = "tab:incubation_periods"
 )
 }
 \arguments{
 \item{all_results}{Nested list produced by \code{analysis/main_analysis.R}.}
+
+\item{pathogens}{Optional character vector of pathogen names to include.
+\code{NULL} (default) includes all.}
 
 \item{model_weights}{Pre-computed output from
 \code{\link[=compute_pathogen_model_bayes_factors]{compute_pathogen_model_bayes_factors()}}.  Computed internally if
@@ -31,7 +36,8 @@ generate_results_table(
 \code{TRUE}).}
 
 \item{rhat_threshold}{Numeric.  Maximum acceptable Rhat for convergence;
-fits with max Rhat above this are skipped (default 1.05).}
+fits with max Rhat at or above this, or with 1\% or more divergent
+transitions, are skipped (default 1.05).}
 
 \item{ci_prob}{Numeric.  Width of the credible interval, e.g. 0.95 gives
 a 2.5\%–97.5\% interval (default 0.95).}

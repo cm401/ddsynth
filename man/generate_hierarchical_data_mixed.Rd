@@ -11,8 +11,11 @@ generate_hierarchical_data_mixed(
   mu0,
   tau,
   phi,
+  omega = 0,
   kappa = 1,
-  summary_type = NULL
+  summary_type = NULL,
+  round_order_stats = TRUE,
+  resolution = 1
 )
 }
 \arguments{
@@ -28,12 +31,38 @@ generate_hierarchical_data_mixed(
 
 \item{phi}{Distribution-specific shape/scale parameter}
 
+\item{omega}{Between-study SD of log dispersion. \code{0} (default) gives every
+dataset the same \code{phi}.}
+
+\item{kappa}{Second shape parameter, used by Burr XII and generalised gamma
+only.}
+
 \item{summary_type}{Summary type specification. Can be: \code{NULL} (random mix of
 types 1-3), a single integer 1-4 (all datasets use that type), a vector of
 length \code{n_datasets} (one type per dataset), a length-3 probability vector
 (sample from types 1-3 with those probabilities), or a length-4 probability
 vector (sample from types 1-4 with those probabilities). Type 4 produces a
 frequency table of observations rounded to the nearest whole day.}
+
+\item{round_order_stats}{If \code{TRUE} (default), the median/min/max/Q1/Q3
+reported for summary types 1 and 2 are rounded to the nearest multiple of
+\code{resolution} before being returned, matching how these statistics are
+actually reported in the literature.
+
+Defaults to \code{TRUE} because the Stan likelihood has no exact-value path
+for summary types 1/2: \code{order_stat_rounded_loglik_fun()} always
+integrates over \verb{[v - resolution/2, v + resolution/2]}, and the model
+rejects \code{resolution <= 0}. Generating unrounded values therefore fits
+exact order statistics under a rounding likelihood - a misspecification
+that corresponds to no real data, since real reported statistics are
+always rounded. Setting this to \code{FALSE} with type 1/2 datasets present
+is deliberately warned about for that reason.}
+
+\item{resolution}{Rounding grid in days, used only when
+\code{round_order_stats = TRUE}. Default \code{1} (nearest whole day); pass e.g.
+\code{1/24} to simulate hour-resolution reporting. Recorded in the returned
+\code{obs_data$resolution} field so the Stan model integrates over the same
+window that was used to round the data.}
 }
 \value{
 List containing true parameters and observed summary statistics

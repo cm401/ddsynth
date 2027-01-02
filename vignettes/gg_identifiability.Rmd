@@ -1,0 +1,911 @@
+---
+title: "Identifiability of the Generalised Gamma in Hierarchical Data Synthesis"
+output:
+  rmarkdown::html_vignette:
+    toc: true
+    toc_depth: 3
+    includes:
+      in_header: mathjax.html
+vignette: >
+  %\VignetteIndexEntry{Identifiability of the Generalised Gamma}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r chunk-opts, include=FALSE, purl=FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  eval = FALSE,
+  purl = FALSE
+)
+```
+
+## 1. Introduction
+
+The generalised gamma (GG) distribution in the Prentice parameterisation has
+three parameters $(\mu, \sigma, Q)$ compared to two for the log-normal, gamma,
+and Weibull.
+In the hierarchical data synthesis model used by this package, each of $D$
+datasets contributes a study-specific location $\text{loc}_d$ while the shape
+parameters $(\sigma, Q)$ are **shared** across all datasets.
+The additional parameter $Q$ gives the GG greater flexibility but also raises an
+identifiability question: *when can the data actually inform $(\sigma, Q)$
+jointly?*
+
+This document provides a **formal identifiability analysis** based on the
+profile Fisher information for $(\sigma, Q)$.  We derive closed-form results for
+each summary statistic type and state necessary and sufficient conditions under
+which the GG is identifiable.  We then show that the heuristic implemented in
+`should_attempt_gg()` is a coarsened approximation of the formal criterion.
+
+
+## 2. Model Setup
+
+### 2.1 The Generalised Gamma (Prentice parameterisation)
+
+A positive random variable $T$ follows $\text{GG}(\mu, \sigma, Q)$ with
+$\mu \in \mathbb{R}$, $\sigma > 0$, $Q > 0$ if its CDF is
+
+$$
+F(t;\, \mu, \sigma, Q) \;=\;
+  \frac{\gamma_{\text{inc}}(a,\; a\, e^{Q\,w})}{\Gamma(a)},
+  \qquad
+  a = \frac{1}{Q^2},\quad
+  w = \frac{\log t - \mu}{\sigma},
+  \tag{1}
+$$
+
+where $\gamma_{\text{inc}}(\cdot,\cdot)$ denotes the lower incomplete gamma
+function and $a$ is the gamma shape parameter.
+Equivalently, $F(t) = P\!\bigl(Z \le a\, e^{Q w}\bigr)$ where
+$Z \sim \text{Gamma}(a, 1)$.
+
+The PDF is
+
+$$
+f(t;\,\mu,\sigma,Q) \;=\;
+  \frac{|Q|}{\sigma\, t}\;
+  \frac{a^{a}}{\Gamma(a)}\;
+  \exp\!\bigl(a\, Q\, w \;-\; a\, e^{Q w}\bigr).
+  \tag{2}
+$$
+
+**Special cases.** As $Q \to 0$ the GG converges to the log-normal
+$\text{LN}(\mu, \sigma^2)$.  Setting $Q = \sigma$ recovers the gamma
+distribution; setting $Q\sigma = 1$ recovers the Weibull.
+
+### 2.2 Raw moments
+
+The $r$-th raw moment of $T \sim \text{GG}(\mu, \sigma, Q)$ is
+
+$$
+E[T^r] \;=\;
+  \exp(r\mu)\; Q^{-2r\sigma/Q}\;
+  \frac{\Gamma\!\bigl(a + r\sigma / Q\bigr)}{\Gamma(a)},
+  \qquad a = 1/Q^2.
+  \tag{3}
+$$
+
+The mean and variance follow by setting $r = 1$ and using
+$\text{Var}[T] = E[T^2] - (E[T])^2$.
+
+**Crucial observation.**
+Both $E[T]$ and $\text{SD}[T]$ factor as
+$\exp(\mu) \cdot g(\sigma, Q)$ and $\exp(\mu) \cdot h(\sigma, Q)$,
+respectively, so the coefficient of variation
+
+$$
+\text{CV}(\sigma, Q)
+  \;=\; \frac{h(\sigma,Q)}{g(\sigma,Q)}
+  \;=\; \sqrt{
+    \frac{\Gamma(a + 2\sigma/Q)\;\Gamma(a)}
+         {\Gamma(a + \sigma/Q)^2}
+    \;-\; 1
+  }
+  \tag{4}
+$$
+
+depends on $(\sigma, Q)$ alone and **not on $\mu$**.
+
+
+### 2.3 Hierarchical model
+
+Given $D$ datasets, dataset $d$ has sample size $n_d$ and summary
+statistic type $s_d \in \{1,2,3,4,5\}$.
+
+**Parameters:**
+
+| Symbol | Scope | Role |
+|--------|-------|------|
+| $\mu_0$ | Population | Mean of study locations |
+| $\tau$ | Population | Between-study SD |
+| $\sigma$ | Shared | GG scale parameter |
+| $Q$ | Shared | GG shape parameter |
+| $\text{loc}_d$ | Per-study | Study-specific location, $\text{loc}_d = \mu_0 + \tau z_d$, $z_d \sim N(0,1)$ |
+
+The likelihood for dataset $d$ is
+$L_d(\text{loc}_d, \sigma, Q \mid \text{data}_d)$, with form depending on
+$s_d$ (detailed in Section 4).  The full likelihood is
+
+$$
+L(\mu_0, \tau, \sigma, Q, \{\text{loc}_d\}) \;=\;
+  \prod_{d=1}^D L_d(\text{loc}_d, \sigma, Q)
+  \;\cdot\;
+  \prod_{d=1}^D p(\text{loc}_d \mid \mu_0, \tau).
+$$
+
+
+## 3. Identifiability Framework
+
+### 3.1 Classical and local identifiability
+
+**Definition 1 (Classical identifiability).**
+The parameter $\theta = (\sigma, Q)$ is *identifiable* from the model if, for
+every $\theta_1 \ne \theta_2$ in the parameter space, there exists a choice of
+data such that the profile likelihoods differ:
+$L_{\text{prof}}(\theta_1) \ne L_{\text{prof}}(\theta_2)$.
+
+**Definition 2 (Local identifiability).**
+$\theta_0 = (\sigma_0, Q_0)$ is *locally identifiable* if the profile
+Fisher information matrix $I_{\text{prof}}(\theta_0)$ is positive definite.
+
+Local identifiability is the practically relevant condition: it ensures the
+posterior concentrates around the true value as data accumulate, and that the
+MCMC sampler can explore the $(\sigma, Q)$ surface without ridges or
+near-flat directions.
+
+
+### 3.2 Profile Fisher information via Schur complement
+
+For each dataset $d$, define the $3 \times 3$ Fisher information matrix for
+$\boldsymbol{\psi}_d = (\text{loc}_d,\, \sigma,\, Q)^{\!\top}$:
+
+$$
+\mathcal{I}_d \;=\;
+\begin{pmatrix}
+  I_{d,11} & I_{d,12} & I_{d,13} \\
+  I_{d,21} & I_{d,22} & I_{d,23} \\
+  I_{d,31} & I_{d,32} & I_{d,33}
+\end{pmatrix}
+\;=\;
+\begin{pmatrix}
+  A_d & B_d^T \\
+  B_d & C_d
+\end{pmatrix},
+\tag{5}
+$$
+
+where the rows/columns correspond to
+$(\text{loc}_d,\, \sigma,\, Q)$ in that order,
+$A_d = I_{d,11}$ is the $1 \times 1$ block for $\text{loc}_d$,
+$C_d$ is the $2 \times 2$ block for $(\sigma, Q)$, and $B_d$ is the
+$2 \times 1$ cross-information.
+
+Since $\text{loc}_d$ is a nuisance parameter, the **profile Fisher information**
+for $(\sigma, Q)$ from dataset $d$ is the Schur complement
+
+$$
+I_d^{\text{prof}}
+  \;=\;
+  C_d \;-\; B_d\, A_d^{-1}\, B_d^T.
+\tag{6}
+$$
+
+and the total profile information is additive across datasets:
+
+$$
+I^{\text{prof}}(\sigma, Q) \;=\; \sum_{d=1}^{D} I_d^{\text{prof}}(\sigma, Q).
+\tag{7}
+$$
+
+**The identifiability criterion.** The GG is locally identifiable at
+$(\sigma_0, Q_0)$ if and only if
+
+$$
+\lambda_{\min}\!\bigl(I^{\text{prof}}(\sigma_0, Q_0)\bigr) > 0.
+\tag{8}
+$$
+
+For *practical* identifiability in finite samples, we require
+$\lambda_{\min}$ to exceed a threshold that depends on the prior precision
+(see Section 6).
+
+
+## 4. Fisher Information by Summary Type
+
+We now derive $I_d^{\text{prof}}$ for each of the five summary types.
+Throughout, we write $\theta = (\text{loc}_d, \sigma, Q)$ and evaluate the
+information at a reference point $(\text{loc}_{d,0},\, \sigma_0,\, Q_0)$.
+
+
+### 4.1 Standardised quantiles
+
+Define the *standardised quantile* $w_p(Q)$ as the solution to
+
+$$
+\frac{\gamma_{\text{inc}}(a,\; a\, e^{Q w_p})}{\Gamma(a)} = p,
+\qquad a = 1/Q^2.
+\tag{9}
+$$
+
+Then the actual quantile is $q_p = \exp(\mu + \sigma\, w_p(Q))$, so
+
+$$
+\log q_p \;=\; \mu + \sigma\, w_p(Q).
+\tag{10}
+$$
+
+Key derivatives:
+
+$$
+\frac{\partial \log q_p}{\partial \mu} = 1,
+\qquad
+\frac{\partial \log q_p}{\partial \sigma} = w_p(Q),
+\qquad
+\frac{\partial \log q_p}{\partial Q} = \sigma\, w_p'(Q),
+\tag{11}
+$$
+
+where $w_p'(Q) = \frac{d w_p}{d Q}$ captures how the standardised quantile
+shifts as the shape $Q$ changes.
+
+**Remark.**
+At the lognormal limit $Q \to 0$, we have $w_p \to \Phi^{-1}(p)$ (the standard
+normal quantile), which is independent of $Q$.  Therefore $w_p'(0) = 0$: the
+quantile carries no first-order information about $Q$ at the lognormal boundary.
+
+
+### 4.2 Types 1 and 2: Order statistics
+
+For a sample of size $n$, the $k$-th order statistic $X_{(k)}$ has approximate
+Fisher information
+
+$$
+I_{(k)} \;\approx\;
+  \frac{n\, f(q_{p_k})^2}{p_k(1-p_k)},
+  \qquad p_k = \frac{k}{n+1}.
+\tag{12}
+$$
+
+With $K = 3$ order statistics (at ranks $k_1, k_2, k_3$), the $3 \times 3$
+information for $\theta = (\mu, \sigma, Q)$ is
+
+$$
+\mathcal{I}_d \;=\; \sum_{j=1}^{3}\; I_{(k_j)} \;
+  \mathbf{v}_j\, \mathbf{v}_j^{\!\top},
+  \qquad
+  \mathbf{v}_j = \frac{\nabla_\theta\, q_{p_j}}{q_{p_j}}
+  = \begin{pmatrix} 1 \\ w_{p_j} \\ \sigma\, w_{p_j}' \end{pmatrix}.
+\tag{13}
+$$
+
+This is a sum of three rank-1 matrices, so $\text{rank}(\mathcal{I}_d) \le 3$.
+
+**Proposition 1** (Order-statistic information).
+
+*(a)* For $Q_0 \ne 0$, if the three quantiles $p_1, p_2, p_3$ are distinct and
+the vectors $\{(1,\, w_{p_j},\, \sigma w'_{p_j})\}_{j=1}^3$ are linearly
+independent, then $\mathcal{I}_d$ has rank 3 and
+$I_d^{\text{prof}}$ has rank 2 (full rank for a $2 \times 2$ matrix).
+
+*(b)* Linear independence fails if and only if $w'_{p_j} = a + b\, w_{p_j}$
+for some constants $a, b$ and all $j$.
+Generically, this does not hold for $Q \ne 0$.
+
+*(c)* The minimum eigenvalue of $I_d^{\text{prof}}$ scales as
+
+$$
+\lambda_{\min}(I_d^{\text{prof}})
+  \;\sim\; \sigma^2\; \overline{(w_p')^2}\;
+  \cdot\; \min_j I_{(k_j)},
+$$
+
+where $\overline{(w_p')^2}$ is a weighted average of the squared derivatives.
+
+*(d)* **Type 1 vs Type 2.**
+For type 1 (median + range), the extreme order statistics
+$p_1 \approx 1/(n+1)$ and $p_3 \approx n/(n+1)$ lie in the tails,
+where $|w_p'(Q)|$ is largest (the GG departs most from the lognormal in
+the tails).  For type 2 (median + IQR), $p_1 = 0.25$ and $p_3 = 0.75$
+lie in the body, where $|w_p'(Q)|$ is smaller.
+
+Therefore, **type-1 data provides substantially more information about $Q$ than
+type-2 data**.
+
+*(e)* At $Q_0 = 0$: $w'_p(0) = 0$ for all $p$, so the third column of the
+Jacobian vanishes.  The rank drops to at most 2, and
+$I_d^{\text{prof}}$ has rank at most 1.
+**$Q$ is not locally identifiable at the lognormal boundary.**
+
+*Proof sketch.*
+By Eq. (11), the Jacobian of $\log q$ with respect to $\theta$ at quantiles
+$p_1, p_2, p_3$ is
+
+$$
+J = \begin{pmatrix}
+  1 & w_{p_1} & \sigma w'_{p_1} \\
+  1 & w_{p_2} & \sigma w'_{p_2} \\
+  1 & w_{p_3} & \sigma w'_{p_3}
+\end{pmatrix}.
+$$
+
+$\det(J) = \sigma \bigl[(w_{p_2} - w_{p_1})(w'_{p_3} - w'_{p_1})
+- (w_{p_3} - w_{p_1})(w'_{p_2} - w'_{p_1})\bigr]$.
+This vanishes iff $w'$ is an affine function of $w$ on $\{p_1, p_2, p_3\}$,
+which for the GG quantile function generically does not hold when $Q \ne 0$.
+The scaling in (c) follows from bounding the smallest singular value of $J$
+by the component in the $Q$-direction.
+$\square$
+
+
+### 4.3 Type 3: Mean + SD
+
+The approximate log-likelihood for observed sample mean $\bar{x}_d$ and sample
+SD $s_d$ is
+
+$$
+\ell_d(\theta)
+  \;=\;
+  -\frac{(\bar{x}_d - m)^2}{2\, \text{se}_m^2}
+  \;-\;
+  \frac{(s_d - v)^2}{2\, \text{se}_v^2},
+\tag{14}
+$$
+
+where $m = E[T](\text{loc}_d, \sigma, Q)$,
+$v = \text{SD}[T](\text{loc}_d, \sigma, Q)$,
+$\text{se}_m = v / \sqrt{n_d}$, and
+$\text{se}_v = v / \sqrt{2(n_d - 1)}$.
+
+Using the factorisation from Section 2.2, write
+
+$$
+m = e^{\text{loc}_d}\, g(\sigma, Q),
+\qquad
+v = e^{\text{loc}_d}\, h(\sigma, Q).
+\tag{15}
+$$
+
+Then:
+
+$$
+\nabla_\theta \log m = \bigl(1,\;\; \partial_\sigma \log g,\;\; \partial_Q \log g\bigr)^{\!\top}
+\;\stackrel{\text{def}}{=}\; \mathbf{u},
+$$
+$$
+\nabla_\theta \log v = \bigl(1,\;\; \partial_\sigma \log h,\;\; \partial_Q \log h\bigr)^{\!\top}
+\;\stackrel{\text{def}}{=}\; \mathbf{w}.
+$$
+
+The Fisher information is
+
+$$
+\mathcal{I}_d
+  \;=\; \alpha\; \mathbf{u}\, \mathbf{u}^{\!\top}
+   \;+\; \beta\; \mathbf{w}\, \mathbf{w}^{\!\top},
+  \qquad
+  \alpha = \frac{n_d\, m^2}{v^2} = \frac{n_d}{\text{CV}^2},
+  \quad
+  \beta = 2(n_d - 1).
+\tag{16}
+$$
+
+**Proposition 2** (Mean+SD information is rank 1).
+
+The profile Fisher information from a type-3 dataset is
+
+$$
+\boxed{
+  I_d^{\text{prof}}
+  \;=\;
+  \frac{\alpha\beta}{\alpha + \beta}\;
+  (\mathbf{u}_2 - \mathbf{w}_2)\,
+  (\mathbf{u}_2 - \mathbf{w}_2)^{\!\top}
+}
+\tag{17}
+$$
+
+where $\mathbf{u}_2 = (\partial_\sigma \log g,\; \partial_Q \log g)^{\!\top}$
+and $\mathbf{w}_2 = (\partial_\sigma \log h,\; \partial_Q \log h)^{\!\top}$.
+
+This is a **rank-1 matrix**.  Its single nonzero eigenvalue is
+
+$$
+\lambda = \frac{\alpha\beta}{\alpha + \beta}\;
+  \|\mathbf{u}_2 - \mathbf{w}_2\|^2.
+$$
+
+The informative direction is $\mathbf{u}_2 - \mathbf{w}_2
+= -\nabla_{(\sigma,Q)} \log\text{CV}(\sigma, Q)$: the gradient of the log-CV
+surface.
+
+*Proof.*
+Apply the Schur complement (Eq. 6) to Eq. (16).  Write
+$\mathcal{I}_d = \alpha \mathbf{u}\mathbf{u}^{\!\top}
+               + \beta \mathbf{w}\mathbf{w}^{\!\top}$
+in block form with $A_d = \alpha u_1^2 + \beta w_1^2 = \alpha + \beta$
+(since $u_1 = w_1 = 1$),
+$B_d = \alpha \mathbf{u}_2 + \beta \mathbf{w}_2$,
+$C_d = \alpha \mathbf{u}_2 \mathbf{u}_2^{\!\top}
+     + \beta \mathbf{w}_2 \mathbf{w}_2^{\!\top}$.
+Then
+
+$$
+I_d^{\text{prof}}
+  = C_d - \frac{B_d B_d^{\!\top}}{A_d}
+  = \alpha \mathbf{u}_2 \mathbf{u}_2^{\!\top}
+  + \beta \mathbf{w}_2 \mathbf{w}_2^{\!\top}
+  - \frac{(\alpha \mathbf{u}_2 + \beta \mathbf{w}_2)
+          (\alpha \mathbf{u}_2 + \beta \mathbf{w}_2)^{\!\top}}
+         {\alpha + \beta}.
+$$
+
+Expanding and simplifying:
+
+$$
+I_d^{\text{prof}}
+  = \frac{1}{\alpha + \beta}
+    \bigl[
+      \alpha(\alpha + \beta)\, \mathbf{u}_2 \mathbf{u}_2^{\!\top}
+    + \beta(\alpha + \beta)\, \mathbf{w}_2 \mathbf{w}_2^{\!\top}
+    - \alpha^2 \mathbf{u}_2 \mathbf{u}_2^{\!\top}
+    - \beta^2 \mathbf{w}_2 \mathbf{w}_2^{\!\top}
+    - \alpha\beta (\mathbf{u}_2 \mathbf{w}_2^{\!\top}
+                  + \mathbf{w}_2 \mathbf{u}_2^{\!\top})
+    \bigr]
+$$
+
+$$
+  = \frac{\alpha\beta}{\alpha + \beta}
+    \bigl[
+      \mathbf{u}_2 \mathbf{u}_2^{\!\top}
+    + \mathbf{w}_2 \mathbf{w}_2^{\!\top}
+    - \mathbf{u}_2 \mathbf{w}_2^{\!\top}
+    - \mathbf{w}_2 \mathbf{u}_2^{\!\top}
+    \bigr]
+  = \frac{\alpha\beta}{\alpha + \beta}\;
+    (\mathbf{u}_2 - \mathbf{w}_2)(\mathbf{u}_2 - \mathbf{w}_2)^{\!\top}.
+\quad\square
+$$
+
+
+**Corollary 1.**
+For *any* number $D$ of type-3 datasets, the total profile information is
+
+$$
+I^{\text{prof}} = \sum_{d=1}^D
+  \frac{\alpha_d \beta_d}{\alpha_d + \beta_d}\;
+  \mathbf{r}\, \mathbf{r}^{\!\top},
+  \qquad
+  \mathbf{r} = -\nabla_{(\sigma,Q)} \log\text{CV}(\sigma_0, Q_0),
+$$
+
+which has **rank 1** regardless of $D$.
+
+**The GG is never identifiable from mean+SD data alone.**
+
+*Geometric interpretation.*  Each type-3 dataset constrains $(\sigma, Q)$ to lie
+on the CV contour $\text{CV}(\sigma, Q) = \text{CV}_d$.  Pooling $D$ datasets
+(all with similar CVs) constrains $(\sigma, Q)$ to the *intersection* of these
+contours, which is generically a one-dimensional curve in
+$(\sigma, Q)$-space.  The orthogonal direction along this curve is
+unidentified.
+
+
+### 4.4 Types 4 and 5: Frequency and interval-censored data
+
+A dataset with $K$ bins $(b_0, b_1], (b_1, b_2], \ldots, (b_{K-1}, b_K]$ and
+total count $n_d$ has multinomial log-likelihood
+
+$$
+\ell_d(\theta)
+  = \sum_{k=1}^K c_k \log p_k(\theta),
+  \qquad
+  p_k = F(b_k;\theta) - F(b_{k-1};\theta),
+\tag{18}
+$$
+
+where $c_k$ is the count in bin $k$.
+
+The Fisher information is
+
+$$
+\mathcal{I}_d
+  = n_d \sum_{k=1}^K \frac{1}{p_k}\;
+    \frac{\partial p_k}{\partial \theta}\,
+    \frac{\partial p_k}{\partial \theta}^{\!\top},
+\tag{19}
+$$
+
+a sum of $K$ rank-1 terms.
+
+**Proposition 3** (Frequency data gives full-rank information).
+
+*(a)* For $K \ge 4$ bins and $Q_0 > 0$, the $3 \times 3$ Fisher information
+$\mathcal{I}_d$ generically has rank 3.
+
+*(b)* Consequently, $I_d^{\text{prof}}$ has rank 2: a single frequency-table
+dataset (with $\ge 4$ bins) provides full-rank profile information for
+$(\sigma, Q)$.
+
+*(c)* The minimum eigenvalue scales as
+
+$$
+\lambda_{\min}(I_d^{\text{prof}}) \;\sim\; n_d \cdot \min_k p_k \cdot
+  \text{(geometric factor depending on bin placement)}.
+$$
+
+*Proof sketch.*
+The gradient $\partial p_k / \partial \theta$ at bin boundary $b_k$ involves
+$\partial F(b_k) / \partial \theta$.
+Using Eq. (10)-(11), we have (with $w_k = (\log b_k - \mu)/\sigma$):
+
+$$
+\frac{\partial F(b_k)}{\partial \mu}
+  = -\frac{Q}{\sigma}\, a\, e^{Qw_k}\, g_a(a\, e^{Qw_k}),
+$$
+$$
+\frac{\partial F(b_k)}{\partial \sigma}
+  = -\frac{Q w_k}{\sigma}\, a\, e^{Qw_k}\, g_a(a\, e^{Qw_k}),
+$$
+$$
+\frac{\partial F(b_k)}{\partial Q}
+  = a\, e^{Qw_k}\, g_a(a\, e^{Qw_k})
+    \Bigl(w_k - \frac{2}{a\, Q}\Bigl[\psi(a)\, a\, e^{Qw_k}
+    - \text{(incomplete digamma term)}\Bigr]\Bigr),
+$$
+
+where $g_a(z) = z^{a-1} e^{-z}/\Gamma(a)$ is the $\text{Gamma}(a, 1)$ density
+and $\psi$ is the digamma function.
+
+The crucial point is that $\partial F / \partial Q$ involves terms beyond
+$w_k$ (specifically, derivatives of $a = 1/Q^2$ with respect to $Q$),
+so it is **not** a linear combination of $\partial F / \partial \mu$ and
+$\partial F / \partial \sigma$.  With $K \ge 4$ bin boundaries at different
+$w_k$ values, the $K \times 3$ Jacobian of bin probabilities generically has
+rank 3.  The Fisher information inherits this rank.
+$\square$
+
+
+### 4.5 Summary: information content by summary type
+
+| Type | Data | Rank of $I_d^{\text{prof}}$ | $Q$-information |
+|------|------|:---------------------------:|:---------------:|
+| 3 | Mean + SD | **1** | Along $\nabla \log\text{CV}$ only |
+| 2 | Median + IQR | 2 (generic, $Q \ne 0$) | Weak (body quantiles) |
+| 1 | Median + range | 2 (generic, $Q \ne 0$) | Moderate (tail quantiles) |
+| 4 | Frequency table | **2** | Strong ($K-1$ constraints) |
+| 5 | Interval-censored | **2** | Strong ($K-1$ constraints) |
+
+
+## 5. Main Identifiability Theorem
+
+**Theorem 1** (Identifiability of the generalised gamma).
+
+*Let $D$ datasets with summary types $s_1, \ldots, s_D$ be given.
+Denote by $D_j = |\{d : s_d = j\}|$ the count of datasets of each type.
+Then:*
+
+**(i) Necessary condition.**
+$(\sigma, Q)$ is locally identifiable only if
+$D_1 + D_2 + D_4 + D_5 \ge 1$.
+Equivalently, *at least one dataset must be of type 1, 2, 4, or 5* (i.e.,
+not all datasets can be type 3).
+
+**(ii) Sufficient condition (frequency data).**
+If $D_4 + D_5 \ge 1$ and the frequency-table dataset has $K \ge 4$ bins,
+then $I^{\text{prof}}$ is generically positive definite:
+**a single frequency-table dataset suffices for identifiability**.
+
+**(iii) Sufficient condition (order statistics).**
+If $D_1 + D_2 \ge 1$ and $Q_0 \ne 0$, then $I^{\text{prof}}$ is generically
+positive definite, but the minimum eigenvalue may be small (especially for
+type-2 data).  The condition number of $I^{\text{prof}}$ worsens as
+$Q_0 \to 0$.
+
+**(iv) Consistent CVs are necessary.**
+If datasets have summary types $\in \{3\}$ (mean+SD) or $\in \{1,2\}$ (order
+statistics), the profile information is maximised when all datasets are
+consistent with a common $(\sigma_0, Q_0)$.  If the implied CVs are
+inconsistent --- i.e., no $(\sigma, Q)$ simultaneously satisfies
+$\text{CV}(\sigma, Q) \approx \text{CV}_d$ for all $d$ --- then the profile
+likelihood has no well-defined maximum and $(\sigma, Q)$ is not identifiable.
+
+**(v) Lognormal boundary.**
+At $Q_0 = 0$, the parameter $Q$ is not locally identifiable from any data type:
+$\partial F / \partial Q \big|_{Q=0}$ involves a logarithmic singularity
+(through $\partial a / \partial Q = -2/Q^3$), and the standardised
+quantile derivative $w_p'(0) = 0$.  The GG **collapses to the lognormal** and
+the extra parameter $Q$ cannot be distinguished from zero.
+
+*Proof.*
+
+(i) follows from Corollary 1: with only type-3 data,
+$\text{rank}(I^{\text{prof}}) = 1 < 2$.
+
+(ii) follows from Proposition 3: a single type-4/5 dataset contributes a
+full-rank $I_d^{\text{prof}}$, and adding more datasets can only increase
+eigenvalues.
+
+(iii) follows from Proposition 1(a): a type-1 or type-2 dataset contributes
+rank-2 $I_d^{\text{prof}}$ when $Q \ne 0$.
+
+(iv) formalises the intuition that conflicting CVs preclude a coherent
+$(\sigma, Q)$.  Formally, if the observed CVs $\{\text{CV}_d\}$ span a range
+wider than the gradient of $\text{CV}(\sigma, Q)$ can accommodate within the
+prior support, the profile likelihood is multimodal or flat.
+
+(v) follows from the chain rule applied to the CDF parameterised by
+$Q$: as $Q \to 0$, $a = 1/Q^2 \to \infty$ and the gamma CDF
+concentrates at its mean $a$, making $F$ insensitive to $Q$ at first
+order.
+$\square$
+
+
+## 6. Formal Connection to the Heuristic
+
+The function `should_attempt_gg()` implements two checks.  We now show each
+is a coarsened version of a condition in Theorem 1.
+
+### 6.1 CV spread check $\longleftrightarrow$ Condition (iv)
+
+The heuristic computes
+
+$$
+R_{\text{CV}} = \frac{\max_d\, \text{CV}_d}{\min_d\, \text{CV}_d}
+$$
+
+and skips GG fitting if $R_{\text{CV}} > 2.5$.
+
+**Formal interpretation.**
+By Eq. (4), each observed $\text{CV}_d$ constrains $(\sigma, Q)$ to a
+contour $\mathcal{C}_d = \{(\sigma, Q) : \text{CV}(\sigma, Q) = \text{CV}_d\}$.
+The GG model requires all datasets to be consistent with *a single* point
+$(\sigma_0, Q_0)$; accounting for estimation noise, the contours should be
+close together.
+
+The ratio $R_{\text{CV}}$ measures contour separation.  When $R_{\text{CV}}$ is
+large, the contours $\mathcal{C}_{\min}$ and $\mathcal{C}_{\max}$ are far apart
+in $(\sigma, Q)$-space, meaning the profile likelihood is stretched along the
+direction connecting them.  This directly reduces $\lambda_{\min}(I^{\text{prof}})$.
+
+More precisely, if $R_{\text{CV}} \gg 1$, the per-dataset FI contributions from
+type-3 data point in the *same* direction $\nabla \log \text{CV}$ but at
+*different* magnitudes, so the profile information is dominated by a single
+direction and the orthogonal eigenvalue collapses.
+
+**The threshold $R_{\text{CV}} = 2.5$ is a conservative proxy for the
+eigenvalue ratio condition
+$\lambda_{\max}/\lambda_{\min} < \kappa_{\max}$.**
+
+### 6.2 Richness check $\longleftrightarrow$ Conditions (i)-(iii)
+
+The heuristic requires
+
+$$
+\frac{D_4 + D_5}{D} \;\ge\; 0.30.
+$$
+
+**Formal interpretation.**
+By Theorem 1(i), type-3-only data gives rank 1 --- the GG is never identifiable.
+By Theorem 1(ii), a *single* type-4/5 dataset suffices for full rank.
+
+The heuristic is more conservative than the theorem requires: it demands not
+just one but at least 30% of datasets to be frequency tables.  This
+conservatism is justified on practical grounds:
+
+1. **Magnitude matters, not just rank.** A single frequency-table dataset
+   makes $I^{\text{prof}}$ technically full-rank, but $\lambda_{\min}$ may be
+   too small for reliable MCMC convergence.  Multiple rich datasets increase
+   $\lambda_{\min}$.
+
+2. **Robustness to misspecification.** If the GG is not the true model,
+   the effective information from frequency data is reduced.  Requiring 30%
+   provides a safety margin.
+
+3. **The heuristic ignores types 1 and 2.** Theorem 1(iii) shows that
+   order-statistic data *can* identify $Q$, but the information is often
+   weak (especially for type-2/IQR data).  The heuristic conservatively
+   treats types 1-3 as uninformative, which is approximately correct in
+   the regime $Q \approx 0$ where identifiability is hardest.
+
+**The 30% threshold is an empirical proxy for the eigenvalue condition
+$\lambda_{\min}(I^{\text{prof}}) > \epsilon$.**
+
+
+## 7. Special Cases and Boundary Behaviour
+
+### 7.1 Lognormal limit ($Q \to 0$)
+
+As $Q \to 0$, $a = 1/Q^2 \to \infty$, and the GG CDF converges
+pointwise to $\Phi(w)$ where $\Phi$ is the standard normal CDF.  The
+*speed* of this convergence is $O(Q^2)$: specifically,
+
+$$
+F(t;\, \mu, \sigma, Q) = \Phi(w) + \frac{Q}{6}\bigl(2w^3 - 3w\bigr)\phi(w) + O(Q^2),
+$$
+
+where $\phi$ is the standard normal PDF.  This is a Cornish-Fisher-type
+expansion.
+
+For identifiability, the relevant quantity is $\partial F / \partial Q$ at
+$Q = 0$.  From the expansion above,
+$\partial F / \partial Q \big|_{Q=0} = \frac{1}{6}(2w^3 - 3w)\phi(w)$,
+which is a cubic Hermite polynomial.  This is nonzero (the GG *does* differ
+from the lognormal at first order in $Q$), but the Fisher information
+involves the *square* of this derivative divided by $F(1-F)$, integrated over
+the data.  For summary statistics (especially mean+SD), this integral is
+typically small.
+
+**Practical implication:** Near $Q = 0$, the GG is weakly identifiable at
+best.  The MCMC sampler will exhibit slow mixing in the $Q$ direction,
+manifesting as high autocorrelation and potential divergences.  The heuristic
+(and the formal criterion) correctly flag this regime.
+
+
+### 7.2 Weibull sub-model ($Q = 1/\sigma$)
+
+When $Q = 1/\sigma$, the GG reduces to the Weibull distribution with
+shape $1/\sigma$ and scale $e^\mu$.  Along the curve $Q = 1/\sigma$ in
+parameter space, the model is a two-parameter family, so $(\sigma, Q)$ lie on
+a one-dimensional manifold.
+
+The FI has a ridge along the direction tangent to this curve.  The GG is
+identifiable (in the sense that $I^{\text{prof}}$ is positive definite)
+*away from* this sub-model, because the data can distinguish the full
+three-parameter GG from the restricted Weibull.  But *near* the Weibull
+sub-model, $\lambda_{\min}$ is small, proportional to the squared distance
+from the manifold.
+
+
+### 7.3 Gamma sub-model ($Q = \sigma$)
+
+Similarly, $Q = \sigma$ gives the gamma distribution.  The same ridge
+structure applies.
+
+
+### 7.4 Large $Q$
+
+As $Q \to \infty$, $a = 1/Q^2 \to 0$ and the GG degenerates.  The
+Fisher information components involving $\partial / \partial Q$ scale as
+$O(1/Q^2)$, so $\lambda_{\min} \to 0$.  This is not an identifiability
+issue per se (the parameter simply becomes irrelevant), but it can cause
+numerical difficulties.  The prior on $\log Q$ naturally regularises this.
+
+
+## 8. Towards a Computable Criterion
+
+The formal criterion (Eq. 8) can be evaluated numerically as a **pre-fit
+diagnostic** without running MCMC.  The algorithm is:
+
+1. **Estimate** $(\sigma_0, Q_0)$ by method of moments from the pooled
+   dataset CVs (reusing the logic in `update_phi_prior()`).
+
+2. **For each dataset** $d$, compute the $2 \times 2$ profile Fisher
+   information $I_d^{\text{prof}}(\sigma_0, Q_0)$ using numerical
+   differentiation of the GG CDF (central finite differences).
+
+3. **Sum** across datasets: $I^{\text{prof}} = \sum_d I_d^{\text{prof}}$.
+
+4. **Compute eigenvalues** of the $2 \times 2$ matrix (closed-form via
+   trace and determinant).
+
+5. **Decide**: identifiable if $\lambda_{\min} > \epsilon$, where
+   $\epsilon$ is calibrated against the prior precision.
+
+This computation requires $O(D \cdot K_{\max})$ GG CDF evaluations, where
+$K_{\max}$ is the largest number of bins, and runs in well under a second.
+
+The existing heuristic in `should_attempt_gg()` can be viewed as a
+**zero-cost approximation** of this procedure: the CV spread check
+(Step 1 only, no CDF evaluations) and the richness check (a simple count)
+together provide a conservative gate that avoids the numerical computation
+entirely while still capturing the dominant failure modes.
+
+
+## Appendix A: Derivative of the Standardised Quantile
+
+The standardised quantile $w_p(Q)$ satisfies Eq. (9).  Differentiating
+implicitly with respect to $Q$:
+
+$$
+\frac{d}{dQ}\; \frac{\gamma_{\text{inc}}(a,\; a\, e^{Qw_p})}{\Gamma(a)}
+\;=\; 0,
+$$
+
+Applying the chain rule, this becomes
+
+$$
+\frac{\partial}{\partial w_p}\left[\frac{\gamma_{\text{inc}}(a,\, a\, e^{Qw_p})}{\Gamma(a)}\right]
+\cdot w_p'
+\;+\;
+\frac{\partial}{\partial Q}\left[\frac{\gamma_{\text{inc}}(a,\, a\, e^{Qw_p})}{\Gamma(a)}\right]
+\;=\; 0.
+$$
+
+The first term (the partial with respect to $w_p$) equals
+$f_{\text{GG}}(e^{\mu + \sigma w_p}) \cdot \sigma\, e^{\mu + \sigma w_p}$,
+i.e. the GG PDF at the quantile times a positive Jacobian factor, which is
+always positive.  Solving for $w_p'$:
+
+$$
+w_p'(Q)
+  \;=\;
+  -\frac{
+    \displaystyle\frac{\partial}{\partial Q}
+    \Bigl[\frac{\gamma_{\text{inc}}(a,\; a\, e^{Qw_p})}{\Gamma(a)}\Bigr]
+  }{
+    \displaystyle\frac{\partial}{\partial w_p}
+    \Bigl[\frac{\gamma_{\text{inc}}(a,\; a\, e^{Qw_p})}{\Gamma(a)}\Bigr]
+  }.
+$$
+
+The numerator involves both $\partial a/\partial Q = -2/Q^3$ (through the
+shape parameter of the incomplete gamma) and $\partial(Qw_p)/\partial Q = w_p$
+(through the argument).  This is in general nonzero and not proportional to
+$w_p$, which is what guarantees identifiability for $Q \ne 0$.
+
+
+## Appendix B: Rank-1 Structure of the Type-3 Profile FI
+
+We provide a self-contained algebraic verification of Proposition 2.
+
+Define
+$\alpha = n/\text{CV}^2$,
+$\beta = 2(n-1)$,
+$\mathbf{u} = (1,\, a_1,\, a_2)^{\!\top}$ where
+$a_i = \partial_{\theta_i} \log g$,
+$\mathbf{w} = (1,\, b_1,\, b_2)^{\!\top}$ where
+$b_i = \partial_{\theta_i} \log h$,
+and $\theta = (\sigma, Q)$ (the indices are shifted for clarity).
+
+Then $\mathcal{I} = \alpha \mathbf{u}\mathbf{u}^{\!\top} + \beta \mathbf{w}\mathbf{w}^{\!\top}$.
+
+Block decomposition:
+$$
+A = \alpha + \beta, \qquad
+B = \begin{pmatrix} \alpha a_1 + \beta b_1 \\ \alpha a_2 + \beta b_2 \end{pmatrix},
+$$
+$$
+C = \alpha \begin{pmatrix} a_1^2 & a_1 a_2 \\ a_1 a_2 & a_2^2 \end{pmatrix}
+  + \beta \begin{pmatrix} b_1^2 & b_1 b_2 \\ b_1 b_2 & b_2^2 \end{pmatrix}.
+$$
+
+Schur complement:
+$$
+I^{\text{prof}} = C - \frac{BB^{\!\top}}{\alpha + \beta}.
+$$
+
+The $(i,j)$ entry of $BB^{\!\top}/A$ is
+$\frac{(\alpha a_i + \beta b_i)(\alpha a_j + \beta b_j)}{\alpha + \beta}$.
+
+Expanding $C_{ij} - (BB^{\!\top}/A)_{ij}$:
+
+$$
+\alpha a_i a_j + \beta b_i b_j
+  - \frac{\alpha^2 a_i a_j + \alpha\beta(a_i b_j + b_i a_j) + \beta^2 b_i b_j}
+         {\alpha + \beta}
+$$
+
+$$
+= \frac{\alpha(\alpha + \beta) a_i a_j + \beta(\alpha + \beta) b_i b_j
+  - \alpha^2 a_i a_j - \alpha\beta(a_i b_j + b_i a_j) - \beta^2 b_i b_j}
+  {\alpha + \beta}
+$$
+
+$$
+= \frac{\alpha\beta\bigl[a_i a_j + b_i b_j - a_i b_j - b_i a_j\bigr]}
+       {\alpha + \beta}
+= \frac{\alpha\beta}{\alpha + \beta}\, (a_i - b_i)(a_j - b_j).
+$$
+
+Hence
+$I^{\text{prof}} = \frac{\alpha\beta}{\alpha+\beta}\,
+\mathbf{d}\,\mathbf{d}^{\!\top}$
+where $\mathbf{d} = (a_1 - b_1,\; a_2 - b_2)^{\!\top}
+= \nabla_{(\sigma,Q)}[\log g - \log h]
+= -\nabla_{(\sigma,Q)} \log\text{CV}$.
+
+This is manifestly rank 1.
+$\square$

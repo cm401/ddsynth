@@ -11,7 +11,7 @@
 #   - Saves a forest plot to results/meta_analysis/<pathogen>_forest.pdf
 #
 # Exclusion rule for interval-censored datasets:
-#   Skip any entry where ALL lower bounds equal 0.1 (upper-bound-only data
+#   Skip any entry where ALL lower bounds equal 0 (upper-bound-only data
 #   carrying no lower-bound information; e.g. COVID-19 d40).
 # =============================================================================
 
@@ -31,9 +31,9 @@ dir.create(OUTDIR, showWarnings = FALSE, recursive = TRUE)
 # Helper functions
 # =============================================================================
 
-# TRUE when all freq_lower values are 0.1 (upper-bound-only interval censoring)
+# TRUE when every lower bound is 0 (upper-bound-only interval censoring)
 .is_upper_only <- function(d) {
-  !is.null(d$freq_lower) && all(abs(d$freq_lower - 0.1) < 1e-9)
+  !is.null(d$freq_lower) && all(d$freq_lower == 0)
 }
 
 # "Surname (year)" from source string; falls back to a truncated source
@@ -48,7 +48,7 @@ dir.create(OUTDIR, showWarnings = FALSE, recursive = TRUE)
 # For interval-censored data the SD combines between-midpoint variance and
 # within-bin variance (uniform assumption): Var_total = Var_between + E[Var_within].
 .extract_central <- function(d) {
-  n <- if (!is.null(d$n)) d$n else sum(d$freq_count)
+  n <- if (!is.null(d[["n"]])) d[["n"]] else sum(d$freq_count)
 
   if (!is.null(d$mean)) {
     list(mean = d$mean, sd = d$sd, n = n,
@@ -75,6 +75,14 @@ dir.create(OUTDIR, showWarnings = FALSE, recursive = TRUE)
     }
     list(mean    = mean_val,
          sd      = sd_val,
+         n       = n,
+         median  = NA_real_, q1 = NA_real_, q3 = NA_real_,
+         min_val = NA_real_, max_val = NA_real_)
+
+  } else if (!is.null(d$expo_lower)) {
+    m <- .dataset_moments(d)
+    list(mean    = m[["mean"]],
+         sd      = m[["sd"]],
          n       = n,
          median  = NA_real_, q1 = NA_real_, q3 = NA_real_,
          min_val = NA_real_, max_val = NA_real_)
@@ -160,20 +168,24 @@ dir.create(OUTDIR, showWarnings = FALSE, recursive = TRUE)
 }
 
 # Extract tau posterior summary from the best-fitting Stan model.
-# Best distribution is taken from model_weights (highest stacking weight).
-# Prefers the "all" slot; falls back to "filtered" if "all" is unavailable.
+# Uses the highest-weight family with a usable fit, in the "all" slot if there
+# is one and otherwise in "filtered".
 # Returns NULL when < 5 datasets were used (tau not reliably estimated).
 .get_stan_tau <- function(main_res, model_weights, pathogen_name) {
   pg <- main_res[[pathogen_name]]
   if (is.null(pg)) return(NULL)
 
-  # Identify best-fitting distribution for this pathogen
-  wts      <- model_weights[[pathogen_name]]
-  best_dist <- if (!is.null(wts) && length(wts) > 0L) names(which.max(wts)) else "lognormal"
-
-  slot_nm <- if (!is.null(pg[["all"]][[best_dist]])) "all"
-             else if (!is.null(pg[["filtered"]][[best_dist]])) "filtered"
-             else return(NULL)
+  wts   <- model_weights[[pathogen_name]]
+  cands <- if (length(wts) > 0L) names(sort(wts, decreasing = TRUE)) else "lognormal"
+  found <- FALSE
+  for (best_dist in cands) {
+    for (slot_nm in c("all", "filtered")) {
+      found <- ddsynth:::.result_is_usable(pg[[slot_nm]][[best_dist]])
+      if (found) break
+    }
+    if (found) break
+  }
+  if (!found) return(NULL)
 
   fit_obj <- pg[[slot_nm]][[best_dist]]
   if (length(fit_obj$datasets) < 5L) return(NULL)
@@ -293,7 +305,6 @@ message("\n", length(results), " pathogens analysed.")
 
 # Load Stan results and model weights for the tau comparison table.
 stan_res_path <- here("results", "main_results.rds")
-weights_path  <- here("results", "model_weights.rds")
 
 stan_res <- if (file.exists(stan_res_path)) {
   message("Loading Stan results from ", stan_res_path)
@@ -303,13 +314,8 @@ stan_res <- if (file.exists(stan_res_path)) {
   NULL
 }
 
-model_weights <- if (file.exists(weights_path)) {
-  message("Loading model weights from ", weights_path)
-  readRDS(weights_path)
-} else {
-  message("model_weights.rds not found — defaulting to lognormal for Stan tau")
-  NULL
-}
+# Always computed from the loaded fits, so the two cannot disagree.
+model_weights <- if (!is.null(stan_res)) compute_pathogen_model_bayes_factors(stan_res)
 
 for (nm in names(results)) {
   res  <- results[[nm]]
@@ -376,21 +382,22 @@ in the incubation period location parameter:
   metamean tau: SD of log(mean_i) across studies, estimated by REML under
     a random-effects model using the inverse-variance method.
 
-  Stan log-normal tau: posterior SD of loc_d_i (= log median_i for log-normal)
-    across studies, estimated from the joint likelihood of all data types.
+  Stan tau: posterior SD of the study locations loc_i (= log median_i for
+    log-normal), estimated from the likelihood of all data types.
 
-For a log-normal distribution: log(mean_i) = loc_d_i + 0.5 * sigma_i^2,
-where sigma = 1/phi (within-study log-scale SD). Because the Stan model uses
-a shared phi across studies, the two tau estimates differ only by a constant
-within-study variance term and are directly comparable.
+The two measure different quantities. For a log-normal distribution,
+log(mean_i) = loc_i + 0.5 * phi_i^2, where phi_i is the within-study log-scale
+SD. phi_i varies between studies, so metamean tau also includes the variation
+in 0.5 * phi_i^2. For the other families loc_i is not a log median, and only a
+rough comparison is possible.
 
 Discrepancies can arise from:
   (a) Different data used — metamean includes approximated means from
       median/range/IQR entries; Stan uses the full likelihood.
   (b) Filtering — Stan results shown are from the 'all' slot unless
       only 'filtered' was available.
-  (c) Prior regularisation — Stan's half-normal prior on tau pulls estimates
-      towards zero relative to the REML estimator.
+  (c) The prior. Stan puts a normal prior on log(tau), which keeps tau away
+      from zero, whereas the REML estimate can be exactly zero.
 ──────────────────────────────────────────────────────────────────────────────
 ")
 
@@ -525,12 +532,8 @@ cat(tex, "\n")
 # Dataset composition table
 # =============================================================================
 
-# Classify a single dataset as "indiv" (D/E) or "sumstat" (A/B/C).
-.composition_type <- function(d) {
-  if (!is.null(d$freq_lower) && !is.null(d$freq_upper)) return("indiv")
-  if (!is.null(d$freq_value) && !is.null(d$freq_count)) return("indiv")
-  "sumstat"
-}
+# Classify a single dataset as "indiv" or "sumstat".
+.composition_type <- function(d) if (dataset_format_group(d) == "I") "indiv" else "sumstat"
 
 # Aggregate composition stats from a list of datasets.
 # Returns list(k_total, N_total, k_indiv, N_indiv, k_sumstat, N_sumstat).
@@ -540,7 +543,7 @@ cat(tex, "\n")
   k_sumstat <- 0L; N_sumstat <- 0L
 
   for (d in datasets) {
-    n  <- if (!is.null(d$n)) d$n else if (!is.null(d$freq_count)) sum(d$freq_count) else NA_integer_
+    n  <- if (!is.null(d[["n"]])) d[["n"]] else if (!is.null(d$freq_count)) sum(d$freq_count) else NA_integer_
     tp <- .composition_type(d)
     k_total <- k_total + 1L
     N_total <- N_total + if (!is.na(n)) n else 0L

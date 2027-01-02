@@ -110,6 +110,41 @@
   sprintf("%.*f (%.*f, %.*f)", digits, q[2L], digits, q[1L], digits, q[3L])
 }
 
+# Predictive median/p95, per posterior draw: for each draw's mixture CDF
+# (already marginalized over location and, where applicable, dispersion
+# heterogeneity - see compute_predictive_cdf()), find the x at which it
+# crosses `p` via linear interpolation. Piping the resulting per-draw vector
+# through .fmt_est() (like mu0/phi/kappa) gives a point estimate + CI that
+# properly reflects posterior uncertainty, computed the same way (quantile
+# of the averaged CDF) as the CDF plots - see task 17/68 in REVISION_TODO.md
+# for why this replaced reading the Stan pred_median/pred_q95 fields
+# directly (those use a different, numerically unstable aggregation once
+# dispersion heterogeneity is marginalized: mean of per-draw analytic
+# quantiles, not quantile of the averaged CDF).
+.pred_quantile_draws <- function(cdf_res, p) {
+  .cdf_crossings(cdf_res$cdf_mat, cdf_res$summary$x, p)
+}
+
+# Predictive median and P95 per posterior draw, the one definition used for
+# every reported comparison. `target` as in compute_predictive_cdf().
+.predictive_draws <- function(fit, dist_name, n_draws = 4000L, L = 250L, target = "auto") {
+  cdf_dname <- .DIST_CDF_NAME[[dist_name]]
+
+  # A coarse first pass finds the 99th percentile, so that the real grid covers
+  # P95 for long-tailed families.
+  coarse <- compute_predictive_cdf(fit, cdf_dname, x_seq = seq(0, 150, length.out = 100L),
+                                   n_draws = 50L, target = target)$summary
+  idx   <- which(coarse$median >= 0.99)[1L]
+  x99   <- if (is.na(idx)) 60 else coarse$x[idx]
+  x_max <- max(10, ceiling(x99 / 5) * 5 + 5)
+
+  # Many draws with fewer locations each: the 97.5% limit of P95 is far noisier
+  # with 500 draws, at the same cost.
+  cdf <- compute_predictive_cdf(fit, cdf_dname, x_seq = .quantile_grid(x_max, 300L, 40L),
+                                n_draws = n_draws, L = L, target = target)
+  list(median = .pred_quantile_draws(cdf, 0.5), q95 = .pred_quantile_draws(cdf, 0.95))
+}
+
 # Extract the eight table cells from a single stanfit object.
 # n_datasets: the number of datasets used in this fit (from result$stan_data$n_datasets).
 # When n_datasets < 5, tau is prior-dominated and is shown as "$-$" rather
@@ -123,11 +158,23 @@
               else
                 .fmt_est(sims$tau, probs, digits = 2L)
 
+  pred <- tryCatch(.predictive_draws(fit, dist_name), error = function(e) NULL)
+  median_cell <- .fmt_est(pred$median, probs, digits = 1L)
+  q95_cell    <- .fmt_est(pred$q95,    probs, digits = 1L)
+
+  # Models with a per-study dispersion hierarchy (point 4) have phi0/omega/
+  # phi_d instead of a single shared phi - phi0 is the population-mean
+  # analogue reported here. sims$phi silently returns "---" via .fmt_est()'s
+  # is.null() guard on these fits rather than erroring, which is how this
+  # went unnoticed until now.
+  phi_draws <- if (!is.null(sims$phi0)) sims$phi0 else sims$phi
+
   list(
-    median = .fmt_est(sims$pred_median, probs, digits = 1L),
-    q95    = .fmt_est(sims$pred_q95,    probs, digits = 1L),
+    sparse = !is.null(n_datasets) && n_datasets < 5L,
+    median = median_cell,
+    q95    = q95_cell,
     mu0    = .fmt_est(sims$mu0,         probs, digits = 2L),
-    phi    = .fmt_est(sims$phi,         probs, digits = 2L),
+    phi    = .fmt_est(phi_draws,        probs, digits = 2L),
     kappa  = if (dist_name %in% c("burr", "gengamma") && !is.null(sims$kappa))
                .fmt_est(sims$kappa, probs, digits = 2L)
              else
@@ -160,8 +207,7 @@
     best_res  <- NULL
     for (.cand in names(weights)) {
       .r <- all_results[[pathogen]][["filtered"]][[.cand]]
-      if (is.null(.r) || isTRUE(.r$skipped) || is.null(.r$fit)) next
-      if (!.fit_has_converged(.r$fit, rhat_threshold)) next
+      if (!.result_is_usable(.r, rhat_threshold)) next
       best_dist <- .cand
       best_res  <- .r
       break
@@ -178,11 +224,10 @@
     )
 
     if (show_subgroups) {
-      sg_keys <- setdiff(names(all_results[[pathogen]]), c("all", "filtered"))
+      sg_keys <- setdiff(names(all_results[[pathogen]]), .MAIN_ANALYSES)
       for (sg in sg_keys) {
         sg_r <- all_results[[pathogen]][[sg]][[best_dist]]
-        if (is.null(sg_r) || isTRUE(sg_r$skipped) || is.null(sg_r$fit)) next
-        if (!.fit_has_converged(sg_r$fit, rhat_threshold)) next
+        if (!.result_is_usable(sg_r, rhat_threshold)) next
 
         sg_cells <- .extract_fit_cells(sg_r$fit, best_dist, probs,
                                        n_datasets = sg_r$stan_data$n_datasets)
@@ -234,6 +279,9 @@
       paste0("\\textbf{", .escape_latex(r$label), "}")
     }
 
+    # sparse evidence, so median and P95 summarise the fitted studies only
+    if (isTRUE(r$sparse)) name_cell <- paste0(name_cell, "$^{\\dagger}$")
+
     row_str <- paste(
       name_cell,
       .escape_latex(r$dist),
@@ -277,13 +325,16 @@
 #' \pkg{multirow} in the preamble.
 #'
 #' @param all_results Nested list produced by \code{analysis/main_analysis.R}.
+#' @param pathogens Optional character vector of pathogen names to include.
+#'   \code{NULL} (default) includes all.
 #' @param model_weights Pre-computed output from
 #'   [compute_pathogen_model_bayes_factors()].  Computed internally if
 #'   \code{NULL} (slow — pre-compute and cache).
 #' @param show_subgroups Logical.  Include subgroup sub-rows (default
 #'   \code{TRUE}).
 #' @param rhat_threshold Numeric.  Maximum acceptable Rhat for convergence;
-#'   fits with max Rhat above this are skipped (default 1.05).
+#'   fits with max Rhat at or above this, or with 1% or more divergent
+#'   transitions, are skipped (default 1.05).
 #' @param ci_prob Numeric.  Width of the credible interval, e.g. 0.95 gives
 #'   a 2.5%–97.5% interval (default 0.95).
 #' @param pathogen_labels Optional named character vector overriding the
@@ -308,6 +359,8 @@ generate_results_table <- function(
     "Incubation period estimates by pathogen, grouped by epidemiological category. ",
     "Values are posterior medians with 95\\% credible intervals (CI). ",
     "$\\tau$ is the between-study heterogeneity SD. ",
+    "Median and $p_{95}$ are for an individual in a new study. ",
+    "$^{\\dagger}$Fewer than five studies, so median and $p_{95}$ describe the studies analysed and are not a prediction for a new study. ",
     "Subgroup analyses are shown in italics beneath each pathogen."
   ),
   label = "tab:incubation_periods"
@@ -324,7 +377,7 @@ generate_results_table <- function(
 
   if (is.null(model_weights)) {
     message(
-      "No model_weights supplied — running ",
+      "No model_weights supplied, running ",
       "compute_pathogen_model_bayes_factors() now.\n",
       "Consider pre-computing: mw <- compute_pathogen_model_bayes_factors(all_results)"
     )
@@ -355,7 +408,7 @@ generate_results_table <- function(
   }
 
   if (length(body_lines) == 0L)
-    stop("No rows could be built — check that all_results contains valid fits.")
+    stop("No rows could be built, check that all_results contains valid fits.")
 
   # ── Shared header row (reused in first-head and continuation head) ───────────
   col_header <- paste0(
@@ -450,6 +503,8 @@ generate_results_table_split <- function(
     "Values are posterior medians with 95\\% credible intervals (CI). ",
     "Pathogens are grouped by data availability: panel A (substantial data), ",
     "panel B (moderate data), and panel C (limited data). ",
+    "Median and $p_{95}$ are for an individual in a new study. ",
+    "$^{\\dagger}$Fewer than five studies, so median and $p_{95}$ describe the studies analysed and are not a prediction for a new study. ",
     "Subgroup analyses are shown in italics beneath each pathogen."
   ),
   label = "tab:incubation_periods"
@@ -464,7 +519,7 @@ generate_results_table_split <- function(
   # Pre-compute model weights once — shared across all three groups
   if (is.null(model_weights)) {
     message(
-      "No model_weights supplied — running ",
+      "No model_weights supplied, running ",
       "compute_pathogen_model_bayes_factors() now.\n",
       "Consider pre-computing: mw <- compute_pathogen_model_bayes_factors(all_results)"
     )
@@ -480,7 +535,7 @@ generate_results_table_split <- function(
   })
 
   if (all(vapply(rows_per_group, length, integer(1L)) == 0L))
-    stop("No rows could be built — check that all_results contains valid fits.")
+    stop("No rows could be built, check that all_results contains valid fits.")
 
   # ── Assemble LaTeX ──────────────────────────────────────────────────────────
   body_lines <- unlist(
@@ -549,6 +604,7 @@ generate_results_table_split <- function(
 
 #' @noRd
 .detect_type <- function(d) {
+  if (!is.null(d$expo_lower) && !is.null(d$event_lower)) return("F")
   if (!is.null(d$freq_lower) && !is.null(d$freq_upper)) return("E")
   if (!is.null(d$freq_value) && !is.null(d$freq_count)) return("D")
   if (!is.null(d$mean)       && !is.null(d$sd))         return("C")
@@ -559,7 +615,7 @@ generate_results_table_split <- function(
 
 #' @noRd
 .derive_n <- function(d) {
-  if (!is.null(d$n) && length(d$n) == 1L && is.finite(d$n)) return(as.integer(d$n))
+  if (!is.null(d[["n"]]) && length(d[["n"]]) == 1L && is.finite(d[["n"]])) return(as.integer(d[["n"]]))
   if (!is.null(d$freq_count)) return(as.integer(sum(d$freq_count)))
   NA_integer_
 }
@@ -591,6 +647,11 @@ generate_results_table_split <- function(
     sprintf("\\textit{Freq. table (interval-censored).} Range: %s--%s",
       .fmt_num(min(d$freq_lower), digits),
       .fmt_num(max(d$freq_upper), digits))
+  } else if (type == "F") {
+    # shortest and longest delay the windows allow
+    sprintf("\\textit{Line list (exposure and onset windows).} Range: %s--%s",
+      .fmt_num(min(d$event_lower - d$expo_upper), digits),
+      .fmt_num(max(d$event_upper - d$expo_lower), digits))
   } else {
     "---"
   }
@@ -636,6 +697,8 @@ generate_results_table_split <- function(
 #'         then weighted median and observed range
 #'   \item \strong{Type E} (interval-censored frequency table): prefixed
 #'         \emph{Freq. table (interval-censored).}, then overall range
+#'   \item \strong{Type F} (line list of exposure and onset windows): prefixed
+#'         \emph{Line list}, then the shortest and longest possible delay
 #' }
 #' For Type D entries where \code{n} is absent, \eqn{n} is computed as
 #' \code{sum(freq_count)}.

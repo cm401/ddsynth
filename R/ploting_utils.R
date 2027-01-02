@@ -1,4 +1,15 @@
 
+#' Summarise simulation results by scenario
+#'
+#' Averages coverage, bias, error and scores over the converged replicates of
+#' each scenario. Skipped replicates are left out.
+#'
+#' @param results Data frame with one row per replicate, from the simulation
+#'   runner.
+#' @param scenarios Optional data frame from [generate_scenario_library()].
+#'   Needed only if `results` has no `summary_type` column.
+#' @return A data frame with one row per scenario, the input of the
+#'   `create_*_plot()` functions.
 #' @export
 create_results_summary <- function(results, scenarios = NULL)
 {
@@ -99,6 +110,19 @@ create_results_summary <- function(results, scenarios = NULL)
   return(summary_results)
 }
 
+#' Plot simulation performance by scenario
+#'
+#' One plot per performance measure, split by distribution family and summary
+#' type. The first four show `mu0`, `tau` and `phi` or the whole distribution,
+#' the others the predictive median, the predictive 95th percentile and the
+#' weighted interval score.
+#'
+#' @param summary_res Data frame from [create_results_summary()].
+#' @return A ggplot object.
+#' @name simulation_performance_plots
+NULL
+
+#' @rdname simulation_performance_plots
 #' @export
 create_coverage_plot <- function(summary_res)
 {
@@ -139,6 +163,7 @@ create_coverage_plot <- function(summary_res)
 }
 
 
+#' @rdname simulation_performance_plots
 #' @export
 create_bias_plot <- function(summary_res)
 {
@@ -177,6 +202,7 @@ create_bias_plot <- function(summary_res)
   return(plt)
 }
 
+#' @rdname simulation_performance_plots
 #' @export
 create_mae_plot <- function(summary_res)
 {
@@ -215,6 +241,7 @@ create_mae_plot <- function(summary_res)
   return(plt)
 }
 
+#' @rdname simulation_performance_plots
 #' @export
 create_iqd_plot <- function(summary_res)
 {
@@ -278,6 +305,7 @@ create_iqd_plot <- function(summary_res)
     )
 }
 
+#' @rdname simulation_performance_plots
 #' @export
 create_pred_median_coverage_plot <- function(summary_res)
 {
@@ -291,7 +319,7 @@ create_pred_median_coverage_plot <- function(summary_res)
     scale_shape_manual(values = c("5" = 4, "10" = 3, "20" = 8, "25+" = 5)) +
     scale_color_aaas() +
     facet_wrap(~ dist_type, nrow = 1, labeller = label_value) +
-    labs(title    = "Coverage of 95% CI — Predictive Median (P50)",
+    labs(title    = "Coverage of 95% CI, Predictive Median (P50)",
          subtitle = "Red line indicates nominal 95% coverage",
          x        = "Summary type", y = "Empirical Coverage",
          color    = "N datasets", shape = "N obs") +
@@ -301,6 +329,7 @@ create_pred_median_coverage_plot <- function(summary_res)
   return(plt)
 }
 
+#' @rdname simulation_performance_plots
 #' @export
 create_pred_q95_coverage_plot <- function(summary_res)
 {
@@ -314,7 +343,7 @@ create_pred_q95_coverage_plot <- function(summary_res)
     scale_shape_manual(values = c("5" = 4, "10" = 3, "20" = 8, "25+" = 5)) +
     scale_color_aaas() +
     facet_wrap(~ dist_type, nrow = 1, labeller = label_value) +
-    labs(title    = "Coverage of 95% CI — Predictive 95th Percentile (P95)",
+    labs(title    = "Coverage of 95% CI, Predictive 95th Percentile (P95)",
          subtitle = "Red line indicates nominal 95% coverage",
          x        = "Summary type", y = "Empirical Coverage",
          color    = "N datasets", shape = "N obs") +
@@ -324,6 +353,7 @@ create_pred_q95_coverage_plot <- function(summary_res)
   return(plt)
 }
 
+#' @rdname simulation_performance_plots
 #' @export
 create_pred_median_bias_plot <- function(summary_res)
 {
@@ -337,7 +367,7 @@ create_pred_median_bias_plot <- function(summary_res)
     scale_shape_manual(values = c("5" = 4, "10" = 3, "20" = 8, "25+" = 5)) +
     scale_color_aaas() +
     facet_wrap(~ dist_type, nrow = 1, labeller = label_value, scales = "free_y") +
-    labs(title    = "Median Bias — Predictive Median (P50)",
+    labs(title    = "Median Bias, Predictive Median (P50)",
          subtitle = "Red line indicates zero bias; bias = posterior median estimate \u2212 true value",
          x        = "Summary type", y = "Median Bias (days)",
          color    = "N datasets", shape = "N obs") +
@@ -347,6 +377,7 @@ create_pred_median_bias_plot <- function(summary_res)
   return(plt)
 }
 
+#' @rdname simulation_performance_plots
 #' @export
 create_pred_q95_bias_plot <- function(summary_res)
 {
@@ -360,7 +391,7 @@ create_pred_q95_bias_plot <- function(summary_res)
     scale_shape_manual(values = c("5" = 4, "10" = 3, "20" = 8, "25+" = 5)) +
     scale_color_aaas() +
     facet_wrap(~ dist_type, nrow = 1, labeller = label_value, scales = "free_y") +
-    labs(title    = "Median Bias — Predictive 95th Percentile (P95)",
+    labs(title    = "Median Bias, Predictive 95th Percentile (P95)",
          subtitle = "Red line indicates zero bias; bias = posterior median estimate \u2212 true value",
          x        = "Summary type", y = "Median Bias (days)",
          color    = "N datasets", shape = "N obs") +
@@ -370,6 +401,7 @@ create_pred_q95_bias_plot <- function(summary_res)
   return(plt)
 }
 
+#' @rdname simulation_performance_plots
 #' @export
 create_wis_plot <- function(summary_res)
 {
@@ -411,6 +443,13 @@ create_wis_plot <- function(summary_res)
   return(plt)
 }
 
+#' Plot convergence of the simulation fits
+#'
+#' @param res_out Data frame with one row per replicate, from the simulation
+#'   runner.
+#' @param scenarios Optional data frame from [generate_scenario_library()].
+#'   Used only if `res_out` has no `summary_type` column.
+#' @return A ggplot object.
 #' @export
 create_convergence_plot <- function(res_out, scenarios = NULL)
 {
@@ -937,18 +976,27 @@ generate_matched_moments_plot <- function(burr_kappas = 2,
   p
 }
 
-# Internal helper: TRUE when all monitored parameters have Rhat <= threshold.
-# Returns FALSE on any error (treat uncertain convergence as non-converged).
-.fit_has_converged <- function(fit, rhat_threshold = 1.05) {
+# Stored analyses that are not subgroups.
+.MAIN_ANALYSES <- c("all", "filtered", "filtered_by_family", "with_sensitivity", "tau_half_normal",
+                    "tau_lognormal", "no_mean_sd")
+
+# Can this stored result be weighted and reported? Same rule as
+# fit_with_escalation(), Rhat below the threshold and under 1% divergences.
+# FALSE for missing, skipped and failed fits, and on any error.
+.result_is_usable <- function(result, rhat_threshold = 1.05, max_div_rate = 0.01) {
+  if (is.null(result) || isTRUE(result$skipped) || is.null(result$fit)) return(FALSE)
   tryCatch({
-    s     <- rstan::summary(fit)$summary
-    rhats <- s[, "Rhat"]
-    rhats <- rhats[!is.na(rhats)]
-    if (length(rhats) == 0L) return(FALSE)
-    max(rhats) <= rhat_threshold
+    rhat <- if (!is.null(result$max_rhat)) result$max_rhat else
+      max(rstan::summary(result$fit)$summary[, "Rhat"], na.rm = TRUE)
+    div  <- unlist(lapply(rstan::get_sampler_params(result$fit, inc_warmup = FALSE),
+                          function(x) x[, "divergent__"]))
+    is.finite(rhat) && rhat < rhat_threshold && mean(div) < max_div_rate
   }, error = function(e) FALSE)
 }
 
+# A generalised gamma fit whose data failed the identifiability gate. Such
+# fits are reported but take no part in family weights or the headline choice.
+.gg_gate_failed <- function(result) isFALSE(result$gg_gate)
 
 # Build the CDF panel for one pathogen.
 #
@@ -996,13 +1044,15 @@ generate_matched_moments_plot <- function(burr_kappas = 2,
   x_seq <- seq(0, x_max, length.out = 300L)
 
   # ── Overall (filtered) CDF ─────────────────────────────────────────────────
+  # Quantile intervals use a longer grid than the one plotted.
   cdf_ov <- compute_predictive_cdf(
     result_filtered$fit, cdf_dname,
-    x_seq = x_seq, n_draws = n_draws
+    x_seq = .quantile_grid(x_max, n = 300L), n_draws = n_draws
   )
   q_df <- extract_quantiles(
     cdf_ov$summary, probs = c(0.5, 0.95), cdf_mat = cdf_ov$cdf_mat
   )
+  cdf_ov$summary <- cdf_ov$summary[seq_along(x_seq), ]
   overall_df <- dplyr::mutate(cdf_ov$summary, analysis_ = "Overall")
 
   # ── Subgroup CDFs ──────────────────────────────────────────────────────────
@@ -1183,12 +1233,12 @@ generate_matched_moments_plot <- function(burr_kappas = 2,
 #' the call fails.  LOO-CV operates entirely on the stored MCMC draws
 #' (`log_lik` parameter) so it works correctly on reloaded fits.
 #'
-#' **Method**: `loo::loo()` is called on the non-placeholder `log_lik` columns
-#' of each fit (the Stan model stores zero-filled placeholder columns for
-#' unused summary-statistic slots; these are stripped before passing to LOO).
-#' The resulting ELPD estimates are converted to weights via softmax, giving
-#' relative model probabilities under equal model priors — analogous to Bayes
-#' factors computed from marginal likelihoods.
+#' **Method**: each study is one left-out unit, whatever its format, so a
+#' study's `log_lik` terms are summed before `loo::loo()`. Only fits with
+#' acceptable Rhat and divergences are compared, and a generalised gamma fit
+#' whose data failed its identifiability gate is left out. Weights are stacking weights;
+#' with a single study, or if stacking fails, they are a softmax of the ELPDs
+#' instead. The `"method"` attribute of each entry says which was used.
 #'
 #' @param all_results Nested list produced by `analysis/main_analysis.R`.
 #' @param analysis Character scalar.  Which analysis slot to use
@@ -1210,48 +1260,219 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
     dist_results <- all_results[[pathogen]][[analysis]]
     if (is.null(dist_results)) next
 
-    elpds <- c()
+    loo_list <- .pathogen_family_loo_list(dist_results)
+    if (length(loo_list) == 0L) next
 
-    for (dist_name in names(dist_results)) {
-      r <- dist_results[[dist_name]]
-      # Skip: NULL slot, skipped-GG sentinel, or failed fit
-      if (is.null(r) || isTRUE(r$skipped) || is.null(r$fit)) next
-
-      elpd <- tryCatch({
-        # Extract log_lik matrix (draws × log_lik slots)
-        ll_mat <- rstan::extract(r$fit, "log_lik")$log_lik
-
-        # The Stan model stores zero-filled placeholder columns for unused
-        # summary-statistic slots (e.g. slot 3 for mean+SD datasets, slots
-        # 2 and 3 for frequency-table datasets).  Remove them before LOO so
-        # they are not treated as observations with log-likelihood = 0.
-        valid_cols <- which(colMeans(abs(ll_mat)) > 1e-10)
-        if (length(valid_cols) == 0L) stop("no non-zero log_lik columns")
-
-        lo <- loo::loo(ll_mat[, valid_cols, drop = FALSE])
-        lo$estimates["elpd_loo", "Estimate"]
-      }, error = function(e) {
-        message("  [WARN] loo() failed for ",
-                pathogen, "/", dist_name, ": ", conditionMessage(e))
-        NA_real_
-      })
-
-      if (!is.na(elpd)) elpds[dist_name] <- elpd
-    }
-
-    if (length(elpds) == 0L) next
-    if (length(elpds) == 1L) {
-      result[[pathogen]] <- setNames(1.0, names(elpds))
-      next
-    }
-
-    # Softmax of ELPD differences → pseudo-BF model weights
-    elpd_c             <- elpds - max(elpds)
-    w                  <- exp(elpd_c) / sum(exp(elpd_c))
-    result[[pathogen]] <- sort(w, decreasing = TRUE)
+    w <- .stacking_weights_safe(loo_list, context = pathogen)
+    if (!anyNA(w)) result[[pathogen]] <- w
   }
 
   result
+}
+
+# Compute per-family loo::loo() objects for one pathogen's dist_results list
+# (e.g. all_results[[pathogen]][["filtered"]]), with one term per study.
+# Shared by compute_pathogen_model_bayes_factors() and
+# compute_pathogen_model_averaging_table() so both use identical fits.
+#
+# elpd_loo is a sum over studies, so families are compared on the datasets they
+# share. main_analysis.R fits them all to one set; the restriction matters for
+# results where they differ.
+#
+# @return A named list of `loo` objects (only families where loo()
+#   succeeded), with `attr(., "common_datasets")` set. Empty list if no
+#   family is usable or no datasets are common to all of them.
+.pathogen_family_loo_list <- function(dist_results) {
+  usable <- Filter(function(nm) {
+    r <- dist_results[[nm]]
+    .result_is_usable(r) && !is.null(r$datasets) && !.gg_gate_failed(r)
+  }, names(dist_results))
+  if (length(usable) == 0L) return(list())
+
+  common_datasets <- Reduce(intersect, lapply(usable, function(nm) names(dist_results[[nm]]$datasets)))
+  if (length(common_datasets) == 0L) return(list())
+
+  loo_list <- list()
+  for (dist_name in usable) {
+    r <- dist_results[[dist_name]]
+
+    lo <- tryCatch({
+      ll <- .study_log_lik(rstan::extract(r$fit, "log_lik")$log_lik, names(r$datasets))
+      loo::loo(ll[, common_datasets, drop = FALSE])
+    }, error = function(e) {
+      message("  [WARN] loo() failed for ", dist_name, ": ", conditionMessage(e))
+      NULL
+    })
+
+    if (!is.null(lo)) loo_list[[dist_name]] <- lo
+  }
+
+  attr(loo_list, "common_datasets") <- common_datasets
+  loo_list
+}
+
+# Log-likelihood per study (draws x studies). Stan stores three terms per study
+# in dataset order, with unused ones zero.
+.study_log_lik <- function(log_lik, dataset_names) {
+  n <- length(dataset_names)
+  if (ncol(log_lik) != 3L * n) stop("log_lik does not have three terms per dataset")
+  first <- 3L * seq_len(n) - 2L
+  ll <- log_lik[, first, drop = FALSE] + log_lik[, first + 1L, drop = FALSE] +
+    log_lik[, first + 2L, drop = FALSE]
+  colnames(ll) <- dataset_names
+  bad <- colSums(!is.finite(ll)) > 0
+  if (any(bad)) {
+    stop("log_lik is not finite for: ", paste(dataset_names[bad], collapse = ", "))
+  }
+  ll
+}
+
+# Proper Bayesian stacking weights (Yao et al. 2018) from a named list of loo
+# objects - Reviewer 2, point 11: "Stacking or model averaging would be
+# appropriate" as an alternative to the plain ELPD-softmax ("pseudo-BF")
+# weighting this replaced.
+#
+# Deliberately does NOT use loo::loo_model_weights()'s convenience wrapper:
+# it validates that every loo object has identical dim() (which for a
+# psis_loo object is c(n_posterior_draws, n_observations), not just the
+# observation count), so it rejects a perfectly valid comparison whenever
+# two families converged at different fit_with_escalation() tiers (e.g. one
+# at "cheap" with 8000 draws, another needing "production" with 40000) -
+# which happens routinely by design here, not as an edge case. Confirmed via
+# a real run: 5 of 18 pathogens hit exactly this and silently fell back.
+# The actual stacking computation (loo::stacking_weights()) only needs each
+# model's pointwise elpd_loo (already reduced to one N-length vector,
+# independent of how many draws produced it), so building that matrix
+# directly and calling stacking_weights() bypasses the spurious check
+# entirely - not a workaround for a bug, this is exactly what
+# loo_model_weights.default() does internally before its own validation.
+#
+# The "method" attribute is "stacking", "elpd_softmax" or "single_family".
+.stacking_weights_safe <- function(loo_list, context = "") {
+  if (length(loo_list) == 1L)
+    return(structure(setNames(1.0, names(loo_list)), method = "single_family"))
+
+  # Weights compare models observation by observation, so the counts must match.
+  # NA weights keep one affected pathogen from stopping the others.
+  n_point <- vapply(loo_list, function(lo) nrow(lo$pointwise), integer(1))
+  if (length(unique(n_point)) > 1L) {
+    warning("No model weights for ", context, ", the models have different numbers of ",
+            "studies (", paste(names(n_point), n_point, sep = " = ", collapse = ", "),
+            ").", call. = FALSE)
+    return(setNames(rep(NA_real_, length(loo_list)), names(loo_list)))
+  }
+
+  method <- "stacking"
+  w <- tryCatch({
+    if (n_point[[1]] < 2L) stop("stacking needs at least two studies")
+    lpd_point <- do.call(cbind, lapply(loo_list, function(lo) lo$pointwise[, "elpd_loo"]))
+    ww <- as.numeric(loo::stacking_weights(lpd_point))
+    names(ww) <- names(loo_list)
+    ww
+  }, error = function(e) {
+    message("  [WARN] stacking weights failed for ", context, ": ", conditionMessage(e),
+            " - falling back to ELPD softmax.")
+    method <<- "elpd_softmax"
+    elpds  <- vapply(loo_list, function(lo) lo$estimates["elpd_loo", "Estimate"], numeric(1))
+    elpd_c <- elpds - max(elpds)
+    ww     <- exp(elpd_c) / sum(exp(elpd_c))
+    names(ww) <- names(loo_list)
+    ww
+  })
+
+  structure(sort(w, decreasing = TRUE), method = method)
+}
+
+
+#' Multi-family model comparison table (Reviewer 2, point 11)
+#'
+#' Reviewer 2: *"Pareto k diagnostics are not reported. Stacking or model
+#' averaging would be appropriate, or at minimum a table of the median and
+#' 95th percentile under all five families with weights."*
+#' [compute_pathogen_model_bayes_factors()] already computes stacking
+#' weights but only returns them (discarding the per-family LOO fit
+#' reliability and predictive quantities); this returns the full row-per-
+#' pathogen-per-family table the point asks for, reusing the identical LOO
+#' fits (same common-dataset restriction) so the weights in both outputs
+#' always agree.
+#'
+#' @param all_results Nested list produced by `analysis/main_analysis.R`.
+#' @param analysis Character scalar. Which analysis slot to use (default
+#'   `"filtered"`).
+#' @param probs Numeric vector `c(lo, mid, hi)` for the median/p95 credible
+#'   interval (default `c(0.025, 0.5, 0.975)`, a 95% CI).
+#'
+#' @return A data frame, one row per (pathogen, family): `pathogen`,
+#'   `family`, `n_datasets_common` (the common-dataset count the comparison
+#'   is restricted to - see [compute_pathogen_model_bayes_factors()]),
+#'   `weight`, `weight_method` (`"stacking"`, `"elpd_softmax"` or
+#'   `"single_family"`), `elpd_loo`, `max_pareto_k`,
+#'   `n_pareto_k_bad`/`pct_pareto_k_bad` (count/percent of LOO folds flagged
+#'   "bad" or "very bad" by [loo::pareto_k_table()]'s sample-size-adjusted
+#'   threshold), `median`, `p95` (posterior predictive, `"point (lo, hi)"`
+#'   formatted, from [compute_predictive_cdf()] - the same machinery Table 1
+#'   uses, not the Stan `pred_*` fields, for the reasons in
+#'   `REVISION_TODO.md`'s task 17/68 entries).
+#'
+#' @section Cost:
+#' Calls [compute_predictive_cdf()] once per (pathogen, family) row - unlike
+#' [compute_pathogen_model_bayes_factors()] (LOO only, seconds per pathogen),
+#' this takes roughly 15-20s per row. Budget several minutes for a full
+#' 18-pathogen x up to 5-family table; cache the result rather than
+#' recomputing.
+#'
+#' @seealso [compute_pathogen_model_bayes_factors()]
+#' @export
+compute_pathogen_model_averaging_table <- function(all_results, analysis = "filtered",
+                                                    probs = c(0.025, 0.5, 0.975)) {
+  pathogens <- names(all_results)
+  rows <- list()
+
+  for (pathogen in pathogens) {
+    dist_results <- all_results[[pathogen]][[analysis]]
+    if (is.null(dist_results)) next
+
+    loo_list <- .pathogen_family_loo_list(dist_results)
+    if (length(loo_list) == 0L) next
+    common_datasets <- attr(loo_list, "common_datasets")
+
+    w <- .stacking_weights_safe(loo_list, context = pathogen)
+
+    for (dist_name in names(loo_list)) {
+      lo <- loo_list[[dist_name]]
+      r  <- dist_results[[dist_name]]
+
+      k     <- lo$diagnostics$pareto_k
+      k_tbl <- tryCatch(loo::pareto_k_table(lo), error = function(e) NULL)
+      n_bad <- if (!is.null(k_tbl)) sum(k_tbl[-1, "Count"]) else NA_integer_
+      pct_bad <- if (!is.null(k_tbl)) round(100 * n_bad / sum(k_tbl[, "Count"]), 1) else NA_real_
+
+      cells <- tryCatch(
+        .extract_fit_cells(r$fit, dist_name, probs, n_datasets = length(r$datasets)),
+        error = function(e) { message("  [WARN] .extract_fit_cells failed for ",
+                                       pathogen, "/", dist_name, ": ", conditionMessage(e)); NULL }
+      )
+
+      rows[[length(rows) + 1L]] <- data.frame(
+        pathogen           = pathogen,
+        family              = dist_name,
+        n_datasets_common  = length(common_datasets),
+        weight              = round(unname(w[[dist_name]]), 3),
+        weight_method       = if (is.null(attr(w, "method"))) NA_character_ else attr(w, "method"),
+        elpd_loo            = round(lo$estimates["elpd_loo", "Estimate"], 1),
+        max_pareto_k        = round(max(k), 2),
+        n_pareto_k_bad      = n_bad,
+        pct_pareto_k_bad    = pct_bad,
+        median              = if (!is.null(cells)) cells$median else NA_character_,
+        p95                 = if (!is.null(cells)) cells$q95    else NA_character_,
+        stringsAsFactors    = FALSE
+      )
+    }
+  }
+
+  if (length(rows) == 0L) return(data.frame())
+  out <- do.call(rbind, rows)
+  out[order(out$pathogen, -out$weight), ]
 }
 
 
@@ -1273,6 +1494,8 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
 #' dominates (\eqn{w \ge 0.75}).
 #'
 #' @param all_results Nested list produced by `analysis/main_analysis.R`.
+#' @param pathogens Optional character vector of pathogen names to include.
+#'   `NULL` (default) includes all.
 #' @param pathogen_labels Optional named character vector overriding display
 #'   labels (e.g. `c(COVID_19 = "COVID-19")`).
 #' @param x_max Upper limit of the x-axis (days).  `NULL` (default) derives
@@ -1291,6 +1514,9 @@ compute_pathogen_model_bayes_factors <- function(all_results, analysis = "filter
 #' @param ncol Integer.  Columns in the assembled figure (default 4).
 #' @param base_size Numeric.  Base font size for [ggplot2::theme_bw()]
 #'   (default 9).
+#' @param show_title Logical.  Show the overall figure title (default `TRUE`).
+#' @param pathogen_highlights Optional named list, pathogen name to a numeric
+#'   vector of days to mark on that pathogen's curve.
 #'
 #' @return A \pkg{patchwork} ggplot object.
 #'
@@ -1323,7 +1549,7 @@ plot_main_figure <- function(
   # ── Model weights ──────────────────────────────────────────────────────────
   if (is.null(model_weights)) {
     message(
-      "No model_weights supplied — running compute_pathogen_model_bayes_factors() now.\n",
+      "No model_weights supplied, running compute_pathogen_model_bayes_factors() now.\n",
       "Consider pre-computing and caching: mw <- compute_pathogen_model_bayes_factors(all_results)\n",
       "This may take 1-2 hours for a full result set."
     )
@@ -1344,7 +1570,7 @@ plot_main_figure <- function(
     }
 
     # Walk through weight-ranked distributions until we find one that
-    # (a) has a valid fit, and (b) has converged (max Rhat ≤ 1.05).
+    # (a) has a valid fit, and (b) has acceptable Rhat and divergences.
     # This guards against cases like Nipah where the top-weighted model
     # has poor mixing and produces implausible credible bands.
     best_dist    <- NULL
@@ -1354,9 +1580,9 @@ plot_main_figure <- function(
     for (.cand in names(weights)) {
       .r <- all_results[[pathogen]][["filtered"]][[.cand]]
       if (is.null(.r) || isTRUE(.r$skipped) || is.null(.r$fit)) next
-      if (!.fit_has_converged(.r$fit)) {
+      if (!.result_is_usable(.r)) {
         message("  [CONV] ", pathogen, "/", .cand,
-                " — max Rhat > 1.05; skipping for figure.")
+                ": Rhat or divergences too high; skipping for figure.")
         next
       }
       best_dist    <- .cand
@@ -1366,7 +1592,7 @@ plot_main_figure <- function(
     }
 
     if (is.null(best_dist)) {
-      message("  [WARN] ", pathogen, ": no converged fit found — using pending panel.")
+      message("  [WARN] ", pathogen, ": no converged fit found, using pending panel.")
       panels[[pathogen]] <- .pending_panel(label, base_size)
       next
     }
@@ -1386,9 +1612,9 @@ plot_main_figure <- function(
     # Subgroup results using the same distribution
     sg_results <- list()
     if (show_subgroups) {
-      for (key in setdiff(names(all_results[[pathogen]]), c("all", "filtered"))) {
+      for (key in setdiff(names(all_results[[pathogen]]), .MAIN_ANALYSES)) {
         r <- all_results[[pathogen]][[key]][[best_dist]]
-        if (!is.null(r) && !isTRUE(r$skipped) && !is.null(r$fit))
+        if (.result_is_usable(r))
           sg_results[[key]] <- r
       }
     }
@@ -1868,20 +2094,20 @@ plot_simulation_study_sens_figure <- function(summary_res, base_size = 9) {
     filter(grepl("TauSens|Mu0Sens", scenario_name)) %>%
     mutate(
       sens_type = if_else(grepl("TauSens", scenario_name),
-                          "τ sensitivity", "μ₀ sensitivity"),
+                          "\u03c4 sensitivity", "\u03bc\u2080 sensitivity"),
       sens_value = case_when(
         grepl("TauSens", scenario_name) ~
-          paste0("τ = ", stringr::str_extract(scenario_name, "(?<=tau)[0-9.]+")),
+          paste0("\u03c4 = ", stringr::str_extract(scenario_name, "(?<=tau)[0-9.]+")),
         TRUE ~
           stringr::str_replace(
             scenario_name,
             "^Mu0Sens_(?:lognormal|gamma|weibull|burr12|gengamma)_(.+)_D\\d+.*",
-            "μ₀ = \\1"
+            "\u03bc\u2080 = \\1"
           )
       )
     ) %>%
     mutate(
-      sens_value = forcats::fct_reorder(sens_value, grepl("μ", sens_value))
+      sens_value = forcats::fct_reorder(sens_value, grepl("\u03bc", sens_value))
     )
 
   fig <- .sim_figure_core(summary_res, base_size = base_size,
@@ -1906,15 +2132,35 @@ plot_simulation_study_sens_figure <- function(summary_res, base_size = 9) {
 #' (each a vector of posterior draws), plus \code{dist_type} (integer).
 #' Designed for use with the type-7 temporal diagnostic functions below.
 #'
+#' By default the draws follow the same rule as
+#' [compute_predictive_cdf()]. With fewer than 5 datasets the population
+#' parameters are not identified, so the mean of the study-level parameters
+#' is used (for a single line list, that study's own parameters). Models with
+#' covariates need `dataset`, as there is no single population value.
+#'
 #' @param fit       A \code{stanfit} object returned by \code{rstan::sampling()}.
 #' @param stan_data The Stan data list passed to fit (needed for \code{dist_type}).
-#' @return A list with draws of loc (mu0), phi, kappa, and the dist_type integer.
+#' @param dataset   Optional index of one dataset in the fit. If given, that
+#'   study's own location and dispersion are returned.
+#' @return A list with draws of loc, phi, kappa, and the dist_type integer.
 #' @export
-extract_posterior_draws <- function(fit, stan_data) {
+extract_posterior_draws <- function(fit, stan_data, dataset = NULL) {
   draws <- rstan::extract(fit)
+  loc_d <- draws[["loc_d"]]
+  phi_d <- draws[["phi_d"]]   # NULL for the shared-phi models
+  if (is.null(dataset) && length(draws[["beta_loc"]]) + length(draws[["gamma_disp"]]) > 0) {
+    stop("This model has covariates, so choose one study with 'dataset' or use ",
+         "compute_predictive_cdf() with 'x_new'.", call. = FALSE)
+  }
+  if (!is.null(dataset)) {
+    loc_d <- loc_d[, dataset, drop = FALSE]
+    if (!is.null(phi_d)) phi_d <- phi_d[, dataset, drop = FALSE]
+  }
+  study_level <- !is.null(dataset) || ncol(loc_d) < 5L
   list(
-    loc       = as.numeric(draws[["mu0"]]),
-    phi       = as.numeric(draws[["phi"]]),
+    loc       = if (study_level) rowMeans(loc_d) else as.numeric(draws[["mu0"]]),
+    phi       = if (study_level && !is.null(phi_d)) rowMeans(phi_d) else
+      as.numeric(.population_phi_draws(draws)),
     kappa     = as.numeric(draws[["kappa"]]),
     dist_type = stan_data$dist_type
   )
@@ -1953,16 +2199,17 @@ extract_posterior_draws <- function(fit, stan_data) {
 #' Produces a two-panel diagnostic plot:
 #'
 #' \describe{
-#'   \item{Panel A -- Truncation envelope}{Individual observed delays vs onset
-#'     date, overlaid with posterior median quantile curves (50th, 75th, 95th
+#'   \item{Panel A, truncation envelope}{Individual observed delays vs exposure
+#'     date (window midpoint), overlaid with posterior median quantile curves (50th, 75th, 95th
 #'     percentile) of the delay distribution *truncated* at each individual's
 #'     maximum observable delay (\code{T - expo_mid}).  If points track the
 #'     envelope, truncation accounts for the apparent shortening of delays
 #'     over time.  If points fall systematically below the envelope, delays
 #'     are genuinely shrinking faster than truncation predicts.}
-#'   \item{Panel B -- PIT over time}{Probability integral transform values
+#'   \item{Panel B, PIT over time}{Probability integral transform values
 #'     \eqn{F_D(d_i) / F_D(T - x_i)} for each observed case plotted against
-#'     onset date.  Under the null (truncation only, no trend) PIT values are
+#'     exposure date.  Exposure is used because the null holds given
+#'     exposure; given onset, long delays cluster at late dates by construction.  Under the null (truncation only, no trend) PIT values are
 #'     approximately Uniform(0, 1) with no temporal pattern.  A downward loess
 #'     trend indicates a genuine reduction in delays over time.}
 #' }
@@ -2014,11 +2261,11 @@ plot_temporal_trend <- function(dataset, posterior,
 
   # Convert to dates if reference_date is provided
   if (!is.null(reference_date)) {
-    df$onset_date <- reference_date + df$event_mid
-    x_lab <- "Onset date"
+    df$expo_date <- reference_date + df$expo_mid
+    x_lab <- "Exposure date"
   } else {
-    df$onset_date <- df$event_mid
-    x_lab <- "Days from reference"
+    df$expo_date <- df$expo_mid
+    x_lab <- "Exposure (days from reference)"
   }
 
   # ── sample posterior draws ─────────────────────────────────────────────────
@@ -2027,26 +2274,26 @@ plot_temporal_trend <- function(dataset, posterior,
   dist_type  <- posterior$dist_type
 
   # ── Panel A: truncation envelope ──────────────────────────────────────────
-  # For a grid of onset dates, compute posterior-median truncated quantiles.
-  onset_grid <- seq(min(df$onset_date), max(df$onset_date), length.out = 60)
+  # For a grid of exposure dates, compute posterior-median truncated quantiles.
+  expo_grid <- seq(min(df$expo_date), max(df$expo_date), length.out = 60)
 
   if (!is.null(reference_date)) {
-    max_del_grid <- T_val - as.numeric(onset_grid - reference_date)
+    max_del_grid <- T_val - as.numeric(expo_grid - reference_date)
   } else {
-    max_del_grid <- T_val - onset_grid
+    max_del_grid <- T_val - expo_grid
   }
 
   env_list <- lapply(seq_along(probs), function(pi) {
     p <- probs[pi]
     draws_mat <- vapply(draw_idx, function(j) {
-      vapply(seq_along(onset_grid), function(g) {
+      vapply(seq_along(expo_grid), function(g) {
         .trunc_quantile(p, max_del_grid[g],
                         dist_type, posterior$loc[j],
                         posterior$phi[j], posterior$kappa[j])
       }, numeric(1))
-    }, numeric(length(onset_grid)))
+    }, numeric(length(expo_grid)))
     data.frame(
-      onset_date = onset_grid,
+      expo_date = expo_grid,
       q_med      = apply(draws_mat, 1, median, na.rm = TRUE),
       q_lo       = apply(draws_mat, 1, quantile, 0.1, na.rm = TRUE),
       q_hi       = apply(draws_mat, 1, quantile, 0.9, na.rm = TRUE),
@@ -2055,17 +2302,17 @@ plot_temporal_trend <- function(dataset, posterior,
   })
   env_df <- do.call(rbind, env_list)
 
-  pA <- ggplot2::ggplot(df, ggplot2::aes(x = onset_date, y = delay_obs)) +
+  pA <- ggplot2::ggplot(df, ggplot2::aes(x = expo_date, y = delay_obs)) +
     ggplot2::geom_point(alpha = 0.4, size = 1.5, colour = "steelblue") +
     ggplot2::geom_ribbon(
       data = env_df,
-      ggplot2::aes(x = onset_date, ymin = q_lo, ymax = q_hi,
+      ggplot2::aes(x = expo_date, ymin = q_lo, ymax = q_hi,
                    fill = prob_label, y = NULL),
       alpha = 0.15, inherit.aes = FALSE
     ) +
     ggplot2::geom_line(
       data = env_df,
-      ggplot2::aes(x = onset_date, y = q_med, colour = prob_label),
+      ggplot2::aes(x = expo_date, y = q_med, colour = prob_label),
       linewidth = 0.8, inherit.aes = FALSE
     ) +
     ggplot2::scale_colour_brewer(palette = "Dark2", name = "Truncation envelope") +
@@ -2087,7 +2334,7 @@ plot_temporal_trend <- function(dataset, posterior,
 
   df$pit <- pit_vals
 
-  pB <- ggplot2::ggplot(df, ggplot2::aes(x = onset_date, y = pit)) +
+  pB <- ggplot2::ggplot(df, ggplot2::aes(x = expo_date, y = pit)) +
     ggplot2::geom_jitter(alpha = 0.4, size = 1.5, colour = "steelblue",
                          height = 0.01, width = 0) +
     ggplot2::geom_smooth(method = "loess", formula = y ~ x,

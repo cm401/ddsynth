@@ -42,6 +42,8 @@ Each dataset entry produces one table row.  The Summary column reports:
 then weighted median and observed range
 \item \strong{Type E} (interval-censored frequency table): prefixed
 \emph{Freq. table (interval-censored).}, then overall range
+\item \strong{Type F} (line list of exposure and onset windows): prefixed
+\emph{Line list}, then the shortest and longest possible delay
 }
 For Type D entries where \code{n} is absent, \eqn{n} is computed as
 \code{sum(freq_count)}.

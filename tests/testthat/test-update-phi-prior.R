@@ -60,24 +60,24 @@ test_that("weibull: recovers shape k from data with CV matching known k=2", {
 # All five summary-type inputs
 # ---------------------------------------------------------------------------
 
-test_that("works with IQR datasets: sd approximated as (Q3-Q1)/1.35", {
+test_that("works with IQR datasets: SD allows for the sample size", {
   ds     <- lapply(1:5, function(i) list(median = 7, Q1 = 5, Q3 = 9, n = 30))
   sd_obj <- .make_sd(ds, dist_type = 1)
   result <- update_phi_prior(sd_obj, ds)
 
-  sd_est  <- (9 - 5) / 1.35
+  sd_est  <- (9 - 5) / (2 * qnorm((0.75 * 31 - 0.375) / 30.25))
   implied <- sqrt(log(1 + (sd_est / 7)^2))
   expect_equal(result$log_phi_mean, log(median(rep(implied, 5))), tolerance = 1e-10)
 })
 
-test_that("works with range datasets: sd approximated as (max-min)/4", {
+test_that("works with range datasets: SD allows for the sample size", {
   ds     <- lapply(1:5, function(i) list(median = 6, min = 1, max = 13, n = 25))
   sd_obj <- .make_sd(ds, dist_type = 1)
   result <- update_phi_prior(sd_obj, ds)
 
-  sd_est  <- (13 - 1) / 4
+  sd_est  <- (13 - 1) / 3.931   # expected range of 25 normal values
   implied <- sqrt(log(1 + (sd_est / 6)^2))
-  expect_equal(result$log_phi_mean, log(median(rep(implied, 5))), tolerance = 1e-10)
+  expect_equal(result$log_phi_mean, log(median(rep(implied, 5))), tolerance = 1e-3)
 })
 
 test_that("works with freq_value datasets: uses weighted SD", {
@@ -89,7 +89,7 @@ test_that("works with freq_value datasets: uses weighted SD", {
 
   w        <- fc / sum(fc)
   mean_est <- sum(fv * w)
-  sd_est   <- sqrt(sum(w * (fv - mean_est)^2))
+  sd_est   <- sqrt(sum(fc * (fv - mean_est)^2) / (sum(fc) - 1))
   implied  <- sqrt(log(1 + (sd_est / mean_est)^2))
   expect_equal(result$log_phi_mean, log(median(rep(implied, 5))), tolerance = 1e-10)
 })
@@ -103,7 +103,7 @@ test_that("works with interval-censored datasets: uses midpoint weighted SD", {
   mid      <- (fl + fu) / 2
   w        <- fc / sum(fc)
   mean_est <- sum(mid * w)
-  sd_est   <- sqrt(sum(w * (mid - mean_est)^2))
+  sd_est   <- sqrt(sum(fc * (mid - mean_est)^2) / (sum(fc) - 1))
   implied  <- sqrt(log(1 + (sd_est / mean_est)^2))
   expect_equal(result$log_phi_mean, log(implied), tolerance = 1e-10)
 })

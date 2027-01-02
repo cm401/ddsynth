@@ -34,14 +34,20 @@ if (!nzchar(MAIN_FOLDER)) {
   )
 }
 
-RESULTS_DIR <- file.path(MAIN_FOLDER, "results", "new_scenarios")
-N_SIM       <- 100    # replications per scenario
-SEED        <- 123    # global RNG seed (per-sim seeds derived from this)
-
-# STAN_MODEL: "factorised" (default) or "joint".
+# STAN_MODEL: "factorised" (default) or "joint". Declared before RESULTS_DIR
+# because the results path depends on it: the two models are not
+# interchangeable (the likelihood differs for summary types 1/2), so their
+# per-scenario caches must live in separate directories. Without this,
+# switching STAN_MODEL with the default FORCE_RERUN=FALSE resume behaviour
+# would silently skip scenarios already cached under the other model, or
+# resume mid-scenario using a different likelihood than the cached replicates.
 STAN_MODEL  <- "factorised"
 if (!STAN_MODEL %in% c("factorised", "joint"))
   stop('STAN_MODEL must be "factorised" or "joint", got: "', STAN_MODEL, '"')
+
+RESULTS_DIR <- file.path(MAIN_FOLDER, "results", "new_scenarios", STAN_MODEL)
+N_SIM       <- 100    # replications per scenario
+SEED        <- 123    # global RNG seed (per-sim seeds derived from this)
 
 # FORCE_RERUN: FALSE = resume; TRUE = rerun all; character vector = rerun named.
 FORCE_RERUN <- FALSE
@@ -75,6 +81,10 @@ stan_model_file <- switch(STAN_MODEL,
 )
 stan_model <- rstan::stan_model(
   file.path(MAIN_FOLDER, "inst", "stan", stan_model_file)
+)
+# Gamma uses the shared-phi model, as in main_analysis.R.
+stan_model_shared_phi <- rstan::stan_model(
+  file.path(MAIN_FOLDER, "inst", "stan", sub("\\.stan$", "_shared_phi.stan", stan_model_file))
 )
 cat("Done.\n\n")
 
@@ -601,8 +611,8 @@ run_one_sim <- function(sc, sim_idx, stan_model, seed) {
       bias_mu0          = compute_median_bias(fit, "mu0", tp$mu0),
       coverage_tau      = check_coverage(fit, "tau", tp$tau),
       bias_tau          = compute_median_bias(fit, "tau", tp$tau),
-      coverage_phi      = check_coverage(fit, "phi", tp$phi),
-      bias_phi          = compute_median_bias(fit, "phi", tp$phi),
+      coverage_phi      = check_coverage(fit, ddsynth:::.population_phi_name(fit), tp$phi),
+      bias_phi          = compute_median_bias(fit, ddsynth:::.population_phi_name(fit), tp$phi),
       coverage_kappa    = if (has_kappa) check_coverage(fit, "kappa", tp$kappa)
                          else NA_real_,
       bias_kappa        = bk,
@@ -629,20 +639,22 @@ run_one_sim <- function(sc, sim_idx, stan_model, seed) {
 
 # Run all n_sim replicates for one scenario, saving incrementally.
 run_scenario <- function(sc, stan_model, n_sim, seed, results_dir, force_rerun) {
+  .check_scenario_supported(sc)
   out_file <- file.path(results_dir,
                         paste0(gsub("[^A-Za-z0-9_.-]", "_", sc$scenario_name), ".rds"))
   do_force <- isTRUE(force_rerun) ||
               (is.character(force_rerun) && sc$scenario_name %in% force_rerun)
 
   prev <- if (file.exists(out_file) && !do_force) readRDS(out_file) else tibble()
-  done <- if (nrow(prev) > 0) max(prev$sim) else 0L
+  todo <- setdiff(seq_len(n_sim), prev[["sim"]])
+  done <- n_sim - length(todo)
 
-  if (done >= n_sim) {
+  if (length(todo) == 0L) {
     cat(sprintf("  [skip]   %s  (%d/%d done)\n", sc$scenario_name, done, n_sim))
     return(invisible(NULL))
   }
   if (done > 0L) {
-    cat(sprintf("  [resume] %s from sim %d/%d\n", sc$scenario_name, done + 1L, n_sim))
+    cat(sprintf("  [resume] %s, %d of %d sims to run\n", sc$scenario_name, length(todo), n_sim))
   } else {
     cat(sprintf("  [start]  %s\n", sc$scenario_name))
     note <- if (!is.na(sc$scenario_feasibility_note))
@@ -656,7 +668,7 @@ run_scenario <- function(sc, stan_model, n_sim, seed, results_dir, force_rerun) 
 
   accum <- if (nrow(prev) > 0) list(prev) else list()
 
-  for (sim in (done + 1L):n_sim) {
+  for (sim in todo) {
     cat(sprintf("    sim %d/%d\n", sim, n_sim))
     row   <- run_one_sim(sc, sim, stan_model, seed)
     accum <- c(accum, list(row))
@@ -668,17 +680,16 @@ run_scenario <- function(sc, stan_model, n_sim, seed, results_dir, force_rerun) 
 
 # Merge all per-scenario files into a single tibble.
 #
-# Completeness rule: a scenario file is complete when it contains exactly
-# n_sim rows — one per replicate — where every row is accounted for by one of:
+# Completeness rule: a scenario file is complete when it contains every
+# replicate 1 to n_sim, where every row is accounted for by one of:
 #   (a) a fitted replicate  (MCMC ran; skipped_reason is NA, metrics are present)
 #   (b) an explicit skip    (skipped_reason is set by a heuristic; metrics are NA)
 #   (c) an error replicate  (all metrics NA, no skipped_reason; replicate was
 #                            attempted but the model threw an error)
 #
 # run_one_sim() always writes exactly one row per replicate regardless of
-# outcome, so nrow(d) == number of replicates attempted.  Using nrow() rather
-# than max(sim) guards against files that have a high max(sim) but missing
-# intermediate rows (e.g. from a mid-write corruption).
+# outcome. Checking the replicate numbers themselves catches missing or
+# repeated rows.
 #
 # A scenario where every replicate was skipped by a heuristic (all rows have
 # skipped_reason set) is treated as complete: 100/100 replicates are
@@ -689,11 +700,14 @@ collect_results <- function(results_dir, n_sim = N_SIM) {
     message("No result files found in ", results_dir)
     return(tibble())
   }
-  data_list <- purrr::map(files, readRDS)
+  data_list <- purrr::map(files, function(f) {
+    d <- readRDS(f)
+    d[!duplicated(d[["sim"]]), ]
+  })
   names(data_list) <- basename(files)
 
   # For each file, count accounted-for replicates: fitted + skipped + errored.
-  n_done <- purrr::map_int(data_list, function(d) as.integer(nrow(d)))
+  n_done <- purrr::map_int(data_list, function(d) sum(seq_len(n_sim) %in% d[["sim"]]))
 
   is_complete  <- n_done >= n_sim
   n_incomplete <- sum(!is_complete)
@@ -729,7 +743,7 @@ t0 <- proc.time()
 for (i in seq_len(nrow(all_scenarios))) {
   sc <- all_scenarios[i, ]
   cat(sprintf("\n[%d/%d] ", i, nrow(all_scenarios)))
-  run_scenario(sc, stan_model,
+  run_scenario(sc, if (sc$dist_type == "gamma") stan_model_shared_phi else stan_model,
                n_sim       = N_SIM,
                seed        = SEED,
                results_dir = RESULTS_DIR,
@@ -745,7 +759,9 @@ cat(sprintf("\nAll scenarios finished in %.1f min\n", elapsed / 60))
 cat("\nCollecting results...\n")
 results_all <- collect_results(RESULTS_DIR)
 
-out_combined <- file.path(MAIN_FOLDER, "results", "new_simulation_results_all.rds")
+combined_name <- if (STAN_MODEL == "factorised") "new_simulation_results_all.rds" else
+                   sprintf("new_simulation_results_all_%s.rds", STAN_MODEL)
+out_combined <- file.path(MAIN_FOLDER, "results", combined_name)
 saveRDS(results_all, out_combined)
 write.csv(results_all, sub("\\.rds$", ".csv", out_combined), row.names = FALSE)
 cat(sprintf("Saved %d rows to %s\n", nrow(results_all), out_combined))

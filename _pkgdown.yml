@@ -26,6 +26,9 @@ articles:
     contents:
       - data_synthesis_stan
       - simulation_study
+      - double_censoring
+      - linelist_analysis
+      - gg_identifiability
 
 reference:
   - title: "Data Synthesis"
@@ -43,6 +46,14 @@ reference:
       - starts_with("run_")
       - starts_with("bsl_")
       - make_stan_init_fn
+      - compile_stan_model
+      - merge_parallel_fit_results
+      - detect_resolution
+      - dataset_format_group
+      - ensure_joint_panel_fields
+      - ensure_covariate_fields
+      - burr_phid_reliable
+      - starts_with("gamma_")
       - pre_inference_checks
       - should_attempt_gg
       - update_phi_prior
@@ -57,9 +68,10 @@ reference:
       - starts_with("create_iqd")
       - starts_with("create_wis")
       - starts_with("create_pred")
-      - compute_pathogen_model_bayes_factors
-      - plot_main_figure
-      - plot_main_figure_split
+      - starts_with("compute_pathogen_")
+      - compute_exceedance_probability
+      - starts_with("plot_")
+      - extract_posterior_draws
   - title: "Simulation Metrics"
     desc: "Functions for evaluating simulation study performance"
     contents:
@@ -71,7 +83,7 @@ reference:
       - compute_true_marginal_quantile
       - compute_wis
       - extract_quantiles
-      - gamma_type2_reliable
+      - simulation_scenario_row
       - summarise_parameters
   - title: "Package"
     desc: ~

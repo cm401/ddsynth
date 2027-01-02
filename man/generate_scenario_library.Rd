@@ -11,7 +11,8 @@ generate_scenario_library(
   include_freq_table = FALSE,
   include_burr12 = FALSE,
   include_gengamma = FALSE,
-  include_gg_limitation = FALSE
+  include_gg_limitation = FALSE,
+  seed = 20260101L
 )
 }
 \arguments{
@@ -30,6 +31,9 @@ generate_scenario_library(
 
 \item{include_gg_limitation}{Include generalised gamma limitation scenarios
 (only used when \code{include_gengamma = TRUE})}
+
+\item{seed}{Seed for the random parts of the scenario definitions, so that a
+scenario name always means the same scenario. \code{NULL} sets none.}
 }
 \value{
 Data frame with one row per scenario and columns:

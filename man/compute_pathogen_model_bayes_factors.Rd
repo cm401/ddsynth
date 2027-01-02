@@ -29,12 +29,12 @@ saved to RDS and reloaded the internal model object is not serialised and
 the call fails.  LOO-CV operates entirely on the stored MCMC draws
 (\code{log_lik} parameter) so it works correctly on reloaded fits.
 
-\strong{Method}: \code{loo::loo()} is called on the non-placeholder \code{log_lik} columns
-of each fit (the Stan model stores zero-filled placeholder columns for
-unused summary-statistic slots; these are stripped before passing to LOO).
-The resulting ELPD estimates are converted to weights via softmax, giving
-relative model probabilities under equal model priors — analogous to Bayes
-factors computed from marginal likelihoods.
+\strong{Method}: each study is one left-out unit, whatever its format, so a
+study's \code{log_lik} terms are summed before \code{loo::loo()}. Only fits with
+acceptable Rhat and divergences are compared, and a generalised gamma fit
+whose data failed its identifiability gate is left out. Weights are stacking weights;
+with a single study, or if stacking fails, they are a softmax of the ELPDs
+instead. The \code{"method"} attribute of each entry says which was used.
 }
 \seealso{
 \code{\link[=plot_main_figure]{plot_main_figure()}}

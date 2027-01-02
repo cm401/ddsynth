@@ -10,10 +10,14 @@ pre_inference_checks(
   dist_type = 1,
   custom_priors = list(),
   phi_outlier_threshold = 5,
-  phi_grid = seq(0.5, 50, by = 0.5),
+  phi_spread_threshold = 7,
+  phi_grid = NULL,
   n_sim = 2000,
-  loo_iter = 4000,
+  loo_iter = 2000,
   loo_chains = 2,
+  loo_timeout_secs = 240,
+  loo_workers = 1,
+  seed = 123,
   verbose = TRUE,
   filter = FALSE
 )
@@ -22,17 +26,28 @@ pre_inference_checks(
 \item{datasets}{A named list of datasets in the format accepted by
 \code{\link[=prepare_stan_data_from_datasets]{prepare_stan_data_from_datasets()}}.}
 
-\item{stan_model}{A compiled Stan model object from \code{\link[rstan:stan_model]{rstan::stan_model()}}.}
+\item{stan_model}{A compiled Stan model object from \code{\link[rstan:stan_model]{rstan::stan_model()}}.
+Must be the hierarchical per-study \code{phi_d} model - Checks 3-5 assume
+that parameterisation and will error on a shared-\code{phi} model like
+gamma's. Use \code{\link[=gamma_phi_extreme_safe]{gamma_phi_extreme_safe()}} for gamma instead.}
 
 \item{dist_type}{Integer distribution code: \code{1} = log-normal, \code{2} = gamma,
-\code{3} = Weibull. Defaults to \code{1}.}
+\code{3} = Weibull, \code{4} = Burr XII, \code{5} = generalised gamma. Defaults to \code{1}.
+Checks 1-2 use \code{dist_type}'s own moment formulas; Checks 3-5 assume the
+hierarchical model regardless.}
 
 \item{custom_priors}{Optional named list of prior overrides passed to
 \code{\link[=prepare_stan_data_from_datasets]{prepare_stan_data_from_datasets()}}.}
 
 \item{phi_outlier_threshold}{Multiplier used in the method-of-moments check.
-A dataset is flagged if its implied \code{phi} exceeds
-\code{phi_outlier_threshold * median(implied_phi)}. Defaults to \code{5}.}
+A dataset is flagged if the 95\% interval of its implied \code{phi} lies wholly
+above \code{phi_outlier_threshold * median(implied_phi)} or wholly below the
+median divided by it. Defaults to \code{5}.}
+
+\item{phi_spread_threshold}{Flags the dataset with the highest lower limit
+and the one with the lowest upper limit when those two limits differ by
+more than this factor. Catches two datasets at opposite extremes, neither
+far enough from the median for the other rule. Defaults to \code{7}.}
 
 \item{phi_grid}{Numeric vector of \code{phi} values for the log-likelihood
 surface scan. Defaults to \code{seq(0.5, 50, by = 0.5)}.}
@@ -41,10 +56,23 @@ surface scan. Defaults to \code{seq(0.5, 50, by = 0.5)}.}
 \code{2000}.}
 
 \item{loo_iter}{Number of MCMC iterations per chain for the leave-one-out
-single-dataset fits. Defaults to \code{4000}.}
+single-dataset fits. Defaults to \code{2000}.}
 
 \item{loo_chains}{Number of chains for the leave-one-out fits. Defaults to
 \code{2}.}
+
+\item{loo_timeout_secs}{Wall-clock ceiling per individual LOO fit in Check
+5, forked via \code{\link[parallel:mcparallel]{parallel::mcparallel()}} and killed with
+\code{.kill_process_tree()} if it overruns. A normal fit takes a few seconds;
+this guards against the rare dataset whose single-parameter posterior
+lands in a genuinely slow numerical region and never returns. Default
+\code{240} (4 min). A killed fit is recorded as \code{NA} in \code{loo_fits}, the same
+as any other Check 5 failure.}
+
+\item{loo_workers}{Number of leave-one-out fits run at the same time, each
+on one core. Defaults to \code{1}.}
+
+\item{seed}{Seed for the leave-one-out fits. Defaults to \code{123}.}
 
 \item{verbose}{Logical. If \code{TRUE} (default), prints a formatted summary of
 all check results to the console.}
@@ -58,7 +86,7 @@ returned dataset list.  Defaults to \code{FALSE}.}
 A named list with elements:
 \describe{
 \item{\code{mom_consistency}}{Data frame of implied \code{phi} per dataset with
-an \code{is_outlier} flag.}
+an \code{is_outlier} flag, from an SD that allows for the sample size.}
 \item{\code{prior_predictive}}{Data frame of 95\% prior predictive intervals
 for the implied SD of each dataset, with an \code{outside_prior_pi} flag.}
 \item{\code{map_probe}}{List with \code{phi_map} (MAP estimate of \code{phi}) and
@@ -69,6 +97,7 @@ scan.}
 from the leave-one-out fits.}
 \item{\code{datasets}}{The input \code{datasets} list, filtered to remove flagged
 datasets when \code{filter = TRUE}, otherwise identical to the input.}
+\item{\code{input_datasets}}{The input \code{datasets} list, unfiltered.}
 }
 }
 \description{
@@ -80,14 +109,15 @@ computational cost and a summary is printed to the console.
 The five checks performed are:
 \describe{
 \item{1. Method-of-moments consistency}{Estimates \code{phi} from each dataset
-individually using moment-based approximations and flags any dataset
-whose implied \code{phi} is more than \code{phi_outlier_threshold} times the
-median of all implied values.}
+individually (using \code{dist_type}'s own formula, all five families) and
+with 95\% limits, and flags a dataset whose whole interval is far from the
+median (\code{phi_outlier_threshold}), or the two datasets whose intervals are
+furthest apart if they differ by more than \code{phi_spread_threshold}.}
 \item{2. Prior predictive compatibility}{Simulates summary statistics from
 the prior and checks whether each observed value falls within the 95\%
 prior predictive interval. Datasets outside this range suggest a
 prior--data mismatch.}
-\item{3. MAP optimisation probe}{Runs \code{\link[rstan:stanmodel-method-optimizing]{rstan::optimizing()}} as a fast
+\item{3. MAP optimisation probe}{Runs \code{\link[rstan:optimizing]{rstan::optimizing()}} as a fast
 proxy for MCMC convergence. Failure or extreme \code{phi} at the MAP
 estimate is a reliable early warning that HMC will struggle.}
 \item{4. Log-likelihood surface scan}{Evaluates the joint log-posterior

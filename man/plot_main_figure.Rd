@@ -22,6 +22,9 @@ plot_main_figure(
 \arguments{
 \item{all_results}{Nested list produced by \code{analysis/main_analysis.R}.}
 
+\item{pathogens}{Optional character vector of pathogen names to include.
+\code{NULL} (default) includes all.}
+
 \item{pathogen_labels}{Optional named character vector overriding display
 labels (e.g. \code{c(COVID_19 = "COVID-19")}).}
 
@@ -45,8 +48,13 @@ a full set of pathogens).  Pre-compute and cache this object.}
 
 \item{ncol}{Integer.  Columns in the assembled figure (default 4).}
 
-\item{base_size}{Numeric.  Base font size for \code{\link[ggplot2:ggtheme]{ggplot2::theme_bw()}}
+\item{base_size}{Numeric.  Base font size for \code{\link[ggplot2:theme_bw]{ggplot2::theme_bw()}}
 (default 9).}
+
+\item{show_title}{Logical.  Show the overall figure title (default \code{TRUE}).}
+
+\item{pathogen_highlights}{Optional named list, pathogen name to a numeric
+vector of days to mark on that pathogen's curve.}
 }
 \value{
 A \pkg{patchwork} ggplot object.

@@ -28,7 +28,7 @@
     d1 = list(freq_value = c(1, 2, 3, 4, 5),
               freq_count = c(2L, 5L, 8L, 4L, 1L)),  # n implicit = 20
     d2 = list(freq_value = c(3, 4, 5, 6),
-              freq_count = c(3L, 6L, 5L, 2L), n = 20L)
+              freq_count = c(3L, 6L, 5L, 2L), n = 16L)
   )
 }
 

@@ -31,7 +31,7 @@ bsl_make_simulator_matrix <- function(dist, datasets, summaries_fun, summary_nam
     
     for (m in 1:M) {
       out_list <- lapply(datasets, function(d) {
-        n <- d$n
+        n <- d[["n"]]
         loc_d <- rnorm(1, mu0, tau)
         x <- bsl_simulate_dataset(dist, loc_d, phi, n)
         s <- summaries_fun(x)
@@ -345,7 +345,7 @@ bsl_run_diagnostics <- function(fits_multi, diagnostic_dir = "bsl_diagnostics") 
         width = 1600, height = 800, res = 150)
     graphics::par(mfrow = c(1, min(3, ncol(as.matrix(mcmc_obj[[1]])))), mar = c(4,4,2,1))
     for (p in seq_len(ncol(as.matrix(mcmc_obj[[1]])))) {
-      graphics::acf(as.numeric(as.matrix(mcmc_obj[[1]])[, p]),
+      stats::acf(as.numeric(as.matrix(mcmc_obj[[1]])[, p]),
           main = paste("ACF -", model_name, "param", p))
     }
     grDevices::dev.off()
