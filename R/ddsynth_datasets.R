@@ -114,7 +114,7 @@ datasets_MVD <- list(         # Marburg Virus Disease
 datasets_EVD <- list(         # Ebola Virus Disease
   d1  = list(median =  7.0, min =  2.0, max = 20.0, n =  116, country = 'Uganda',       subgroup = 'non-West Africa', source = "Wamala (2010), doi: 10.3201/eid1607.091525"),
   d2  = list(median =  6.0, min =  1.0, max = 16.0, n =   24, country = 'Uganda',       subgroup = 'non-West Africa', source = "Francesconi (2003), doi: 10.3201/eid0911.030339"),
-  d3  = list(mean   =  9.2, sd  =  6.7,             n =   33, country = 'Sierra Leone', subgroup = 'West Africa',     source = "Yan (2015), doi: 10.1007/s10096-015-2457-z"),
+  d3  = list(mean   =  9.2, sd  =  6.7,             n =   49, country = 'Sierra Leone', subgroup = 'West Africa',     source = "Yan (2015), doi: 10.1007/s10096-015-2457-z"),
   d4  = list(mean   =  8.6, sd  =  6.1,             n =   31, country = 'Sierra Leone', subgroup = 'West Africa',     source = "Xu (2016), doi: 10.1016/j.ajic.2016.04.216"),
   d5  = list(mean   =  9.5, sd  =  4.0,             n =   76, country = 'Sierra Leone', subgroup = 'West Africa',     source = "Muoghalu (2017), doi: 10.3389/fpubh.2017.00160"),
   d7  = list(mean   =  9.9, sd  =  5.5,             n =  152, country = 'Guinea',       subgroup = 'West Africa',     source = "Faye (2015), doi: 10.1016/S1473-3099(14)71075-8"),
@@ -153,6 +153,13 @@ datasets_EVD <- list(         # Ebola Virus Disease
     country = 'Democratic Republic of the Congo',
     subgroup = 'non-West Africa',
     source = "Kratz (2015), doi: 10.1371/journal.pone.0129333"
+  ),
+  d16 = list(  # Kikwit 1995, five health care workers with contact of at most one day.
+               # Printed are mean 6.2 and range 5 to 8, which leave a median of 5 or 6.
+    median = 6, min = 5, max = 8, n = 5,
+    country = 'Democratic Republic of the Congo',
+    subgroup = 'non-West Africa',
+    source = "Bwaka (1999), doi: 10.1086/514308"
   )
 )
 
@@ -540,6 +547,13 @@ datasets_Mpox <- list(            # Mpox
     subgroup = 'IIa',
     country = 'USA',
     source     = "Reed (2004), doi: 10.1056/NEJMoa032299"
+  ),
+  d23 = list(  # tecovirimat patients, May to August 2022, Table 2. Exposure
+               # to first symptoms known for 230 of 549.
+    median = 7, Q1 = 4, Q3 = 9, n = 230,
+    subgroup = 'IIb',
+    country = 'USA',
+    source     = "O'Laughlin (2022), doi: 10.15585/mmwr.mm7137e1"
   )
 )
 
@@ -715,6 +729,13 @@ datasets_RVF <- list(
     median = 4.0, min    = 4, max    = 5, n      = 6,   # approximate; veterinary school subgroup of 8 confirmed cases
     country = 'South Africa',
     source = "Archer (2011), doi:10.7196/samj.4544"
+  ),
+  d3 = list(  # three laboratory workers in England, 1931, from a necropsy on
+              # infected lambs to the first symptoms
+    freq_value = c(5.5, 6),
+    freq_count = c(1, 2),
+    country = 'United Kingdom',
+    source = "Findlay (1932), doi: 10.1016/S0035-9203(32)90042-X"
   )
 )
 
@@ -1532,6 +1553,12 @@ datasets_flu <- list(
     source = "Armstrong (1921), in Lessler (2009), doi: 10.1016/S1473-3099(09)70069-6",
     country = "USA",
     subgroup = "Influenza A"
+  ),
+  d18 = list(  # haemodialysis patients, 12 of 15 exposed in hospital
+    median = 4, min = 1, max = 7, n = 15,
+    source = "Li (2010), doi: 10.1159/000320143",
+    country = "China",
+    subgroup = "H1N1"
   )
 )
 
@@ -1559,10 +1586,10 @@ datasets_typhoid <- list(
   ),
   
   d3 = list(  # Study 3 - USA 1990
-    # Weekly bins of an epidemic curve. Each published value is taken as the
-    # end of its week until the figure can be read (source pending).
-    freq_lower = c( 0,  1,  7, 14, 21),
-    freq_upper = c( 1,  7, 14, 21, 28),
+    # Picnic of 4 August 1990, week of onset (Figure 1), confirmed and probable
+    # cases. First and last bins narrowed by the range of 6 to 29 days (Table 1).
+    freq_lower = c( 6,  7, 14, 21, 28),
+    freq_upper = c( 6, 13, 20, 27, 29),
     freq_count = c( 1,  7,  9,  5,  2),
     country = "USA",
     subgroup = 'Other',
@@ -1729,6 +1756,12 @@ datasets_typhoid <- list(
     country = "UK",
     subgroup = 'Experimental',
     source = "Gibani (2020), doi: 10.1371/journal.pntd.0008783"
+  ),
+  d26 = list(    # supper on a floating restaurant, March 1998, confirmed and probable cases
+    median = 21,    min = 10,    max = 38,    n = 27,
+    country = "France",
+    subgroup = 'Catered meal',
+    source = "Valenciano (2000), Am J Epidemiol 152:934-939, PMID: 11092435"
   )
 )
 
@@ -1790,6 +1823,12 @@ datasets_Smallpox <- list(
     freq_count = c( 2,  1,  1,  3,  3,  3,  1),
     country = "China",
     source = "Su (1944), PMID: 29014048"
+  ),
+  d8 = list(  # Yugoslavia 1972, table of the length of incubation for 171 patients
+    freq_value = c( 7,  8,  9, 10, 11, 12, 13, 14, 15, 16),
+    freq_count = c( 1,  5, 20, 26, 39, 39, 27,  6,  7,  1),
+    country = "Yugoslavia",
+    source = "Litvinjenko (1973), World Health Organization, Geneva, WHO/SE/73.57"
   )
 )
 
@@ -1959,13 +1998,23 @@ datasets_sensitivity <- list(
     s3 = list(median = 3, min = 0, max = 3, n = 7, country = "China",
               subgroup = "H1N1", sensitivity = 'overlap',
               note = "Train outbreak, June 2009, one exposure date. Quarantined in the same months as the cases in d7",
-              source = "Cui (2011), doi: 10.2188/jea.JE20100119")
+              source = "Cui (2011), doi: 10.2188/jea.JE20100119"),
+    s4 = list(median = 5, Q1 = 2, Q3 = 8, n = 62, country = "China",
+              subgroup = "H7N9", sensitivity = 'overlap',
+              note = "Patients of spring 2013 with a definite date of exposure to live poultry. Same epidemic as d15",
+              source = "Gao (2013), doi: 10.1056/NEJMoa1305584")
   ),
   Mpox = list(
     s1 = list(freq_lower = c(10, 5), freq_upper = c(10, 10), freq_count = c(1, 1),
               country = "DRC", subgroup = 'I', sensitivity = 'strain',
               note = "Zaire 1983, contact to fever in patients 4 and 5. The other three have no dated contact",
               source = "Jezek (1986), doi: 10.1093/oxfordjournals.aje.a114328")
+  ),
+  RVF = list(
+    s1 = list(freq_value = 3.08, freq_count = 1,
+              country = "Kenya", sensitivity = 'strain',
+              note = "One volunteer inoculated into the muscle with filtered virus, first symptoms after 74 hours.",
+              source = "Daubney (1931), doi: 10.1002/path.1700340418")
   ),
   Smallpox = list(
     s1 = list(freq_value = c(8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19),

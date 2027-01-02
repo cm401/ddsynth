@@ -21,12 +21,12 @@ test_that("group counts per pathogen are as expected", {
   n_s <- vapply(groups, function(g) sum(g == "S"), integer(1))
   expect_equal(n_i, c(CCHF = 2L, CCHF_extended = 6L, Cholera = 9L, COVID_19 = 16L,
                       Dengue = 15L, EVD = 2L, flu = 8L, Lassa = 7L, Measles = 6L,
-                      MERS = 4L, Mpox = 8L, MVD = 0L, Nipah = 6L, RVF = 1L,
-                      SARS = 6L, Smallpox = 7L, typhoid = 16L, YFV = 3L, Zika = 1L))
+                      MERS = 4L, Mpox = 8L, MVD = 0L, Nipah = 6L, RVF = 2L,
+                      SARS = 6L, Smallpox = 8L, typhoid = 16L, YFV = 3L, Zika = 1L))
   expect_equal(n_s, c(CCHF = 4L, CCHF_extended = 10L, Cholera = 6L, COVID_19 = 53L,
-                      Dengue = 0L, EVD = 11L, flu = 8L, Lassa = 0L, Measles = 10L,
-                      MERS = 4L, Mpox = 14L, MVD = 2L, Nipah = 4L, RVF = 1L,
-                      SARS = 12L, Smallpox = 0L, typhoid = 6L, YFV = 0L, Zika = 1L))
+                      Dengue = 0L, EVD = 12L, flu = 9L, Lassa = 0L, Measles = 10L,
+                      MERS = 4L, Mpox = 15L, MVD = 2L, Nipah = 4L, RVF = 1L,
+                      SARS = 12L, Smallpox = 0L, typhoid = 7L, YFV = 0L, Zika = 1L))
 })
 
 test_that("groups follow the summary type except for the five group ranges", {
